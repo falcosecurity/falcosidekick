@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test"
-import { AxiosError, CanceledError, type InternalAxiosRequestConfig } from "axios"
+import { CanceledError, type InternalAxiosRequestConfig } from "axios"
 
 import { composite, errorResponse, fixtureAdapter, fixtures, networkError, outputs, statuses } from "@/test/fixtures"
 
@@ -227,7 +227,7 @@ describe("api-client errors", () => {
 
   test("passes cancellations through untouched", async () => {
     setApiAdapterForTests(async (config) => {
-      throw new CanceledError("canceled", AxiosError.ERR_CANCELED, config)
+      throw new CanceledError("canceled", config)
     })
     const error = await api.getVersion().catch((e: unknown) => e)
     expect(error).not.toBeInstanceOf(ApiError)

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test"
-import ELK, { type ELK as ElkInstance, type ElkNode } from "elkjs/lib/elk.bundled.js"
+import ELK, { type ElkNode } from "elkjs/lib/elk.bundled.js"
 import { createRef } from "react"
 
 import type { OutputStatus, PipelineComposite } from "@/lib/types"
@@ -62,7 +62,9 @@ class MeasuredResizeObserver extends originalResizeObserver {
   override disconnect() { this.targets.clear() }
 }
 
-let layoutSpy: ReturnType<typeof spyOn<ElkInstance, "layout">>
+// The canvas passes ElkNode graphs, so the spy uses that concrete signature.
+type CanvasLayout = { layout(graph: ElkNode): Promise<ElkNode> }
+let layoutSpy: ReturnType<typeof spyOn<CanvasLayout, "layout">>
 
 beforeEach(() => {
   window.ResizeObserver = MeasuredResizeObserver
@@ -70,7 +72,7 @@ beforeEach(() => {
     offsetWidth: { configurable: true, get() { return this.classList.contains("react-flow__node") ? 230 : 1000 } },
     offsetHeight: { configurable: true, get() { return this.classList.contains("react-flow__node") ? 96 : 600 } },
   })
-  layoutSpy = spyOn<ElkInstance, "layout">(ELK.prototype, "layout").mockImplementation(async (graph) => positioned(graph))
+  layoutSpy = spyOn<CanvasLayout, "layout">(ELK.prototype, "layout").mockImplementation(async (graph) => positioned(graph))
 })
 
 afterEach(() => {
