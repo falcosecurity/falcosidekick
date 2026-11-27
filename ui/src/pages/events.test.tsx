@@ -279,12 +279,13 @@ describe("EventsPage selection and export", () => {
     expect(screen.getByRole("checkbox", { name: "Select every event on this page" })).toHaveAttribute("data-state", "indeterminate")
 
     fireEvent.click(screen.getByRole("checkbox", { name: "Select every event on this page" }))
-    expect(screen.getByRole("toolbar")).toHaveTextContent(`${events.length} events selected`)
-    fireEvent.click(screen.getByRole("button", { name: /Copy JSON/ }))
+    const toolbar = screen.getByRole("toolbar", { name: "Selected events" })
+    expect(toolbar).toHaveTextContent(`${events.length} events selected`)
+    fireEvent.click(within(toolbar).getByRole("button", { name: "Copy JSON" }))
     await waitFor(() => expect(writeText).toHaveBeenCalled())
     expect(JSON.parse(String(writeText.mock.calls[0]![0])).map((e: Event) => e.uuid).sort()).toEqual(events.map((e) => e.uuid).sort())
 
-    fireEvent.click(screen.getByRole("button", { name: /Clear/ }))
+    fireEvent.click(within(toolbar).getByRole("button", { name: "Clear" }))
     expect(screen.queryByRole("toolbar", { name: "Selected events" })).toBeNull()
     writeText.mockRestore()
   })
