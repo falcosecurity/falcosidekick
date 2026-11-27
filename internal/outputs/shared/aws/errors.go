@@ -94,6 +94,11 @@ func (c *Config) wrap(outputName, operation string, err error, denialIsFatal boo
 	api, isAPI := errors.AsType[smithy.APIError](err)
 	if !isAPI {
 		diagnostic := shared.NewDeliveryError(outputName, operation, err)
+		// An empty or malformed error body still carries the service's HTTP status.
+		if _, decodeFailed := errors.AsType[*smithy.DeserializationError](err); decodeFailed && status >= http.StatusMultipleChoices {
+			diagnostic.Status = status
+			diagnostic.Code = ""
+		}
 		diagnostic.Misconfigured = misconfigurationStatus[status] || shared.IsTLSVerificationError(err)
 		return diagnostic
 	}
