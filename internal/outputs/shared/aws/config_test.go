@@ -279,7 +279,7 @@ func TestLoadRefusesCrossOriginRedirect(t *testing.T) {
 	require.NoError(t, err)
 	_, err = sts.NewFromConfig(cfg).GetCallerIdentity(context.Background(), &sts.GetCallerIdentityInput{})
 	require.Error(t, err)
-	// net/http returns the refused redirect response with the policy error; the SDK reports the response.
+	// Report the redirect status even when the SDK cannot decode its empty body.
 	assert.Equal(t, "awstest GetCallerIdentity: HTTP 307 Temporary Redirect", c.WrapError("awstest", "GetCallerIdentity", err).Error())
 	assert.Zero(t, redirected.Load(), "signed requests never reach another origin")
 }

@@ -21,6 +21,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"syscall"
 	"testing"
@@ -143,6 +144,16 @@ func TestWrapErrorClassification(t *testing.T) {
 
 func TestWrapErrorNil(t *testing.T) {
 	assert.NoError(t, (&Config{}).WrapError("test", "op", nil))
+}
+
+func TestWrapErrorOnTruncatedSuccess(t *testing.T) {
+	err := &awshttp.ResponseError{ResponseError: &smithyhttp.ResponseError{
+		Response: &smithyhttp.Response{Response: &http.Response{StatusCode: http.StatusOK}},
+		Err:      &smithy.DeserializationError{Err: io.ErrUnexpectedEOF},
+	}}
+	wrapped := (&Config{}).WrapError("test", "op", err)
+	assert.Equal(t, "test op: incomplete response", wrapped.Error())
+	assert.ErrorIs(t, wrapped, io.ErrUnexpectedEOF)
 }
 
 // Credentials from the default chain are unknown to the driver, so no server text may pass.
