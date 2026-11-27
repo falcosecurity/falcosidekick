@@ -243,23 +243,33 @@ func runEchoedSecretCase(t *testing.T, tt *echoedSecretCase, host, want string) 
 	t.Helper()
 	var logs lockedBuffer
 	deps := output.Deps{Logger: slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))}
-	driver, err := outputTypes[tt.outputType()].New(tt.config(host), deps)
-	require.NoError(t, err)
-	require.NoError(t, driver.Init(context.Background()))
-	t.Cleanup(func() {
-		assertNoEchoedSecret(t, "Close", driver.Close())
-		assert.NotContains(t, logs.String(), echoedSecret, "logs after Close")
-	})
+	newDriver := func() output.Driver {
+		driver, err := outputTypes[tt.outputType()].New(tt.config(host), deps)
+		require.NoError(t, err)
+		require.NoError(t, driver.Init(context.Background()))
+		t.Cleanup(func() {
+			assertNoEchoedSecret(t, "Close", driver.Close())
+			assert.NotContains(t, logs.String(), echoedSecret, "logs after Close")
+		})
+		return driver
+	}
+	driver := newDriver()
 	ctx, cancel := context.WithTimeout(context.Background(), echoedSecretTimeout)
 	defer cancel()
 
 	start := time.Now()
-	err = driver.Send(ctx, testutil.CreateValidEvent())
+	err := driver.Send(ctx, testutil.CreateValidEvent())
 	require.Error(t, err, "Send")
 	assert.Contains(t, err.Error(), want, "Send")
 	assertNoEchoedSecret(t, "Send", err)
 	tt.assertSendTimeout(t, "Send", start, err)
-	if batch, ok := driver.(output.BatchSender); ok {
+	batchDriver := driver
+	if tt.sendTimeout != 0 {
+		// A record Send left pending can still hold the client's wait on the destination: kafka fails the
+		// records it buffered meanwhile at that record's deadline, not at their own. Time SendBatch alone.
+		batchDriver = newDriver()
+	}
+	if batch, ok := batchDriver.(output.BatchSender); ok {
 		start = time.Now()
 		err = batch.SendBatch(ctx, []*event.Event{testutil.CreateValidEvent(), testutil.CreateValidEvent()})
 		require.Error(t, err, "SendBatch")
