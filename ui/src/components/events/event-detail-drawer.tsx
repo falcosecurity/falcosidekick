@@ -114,7 +114,7 @@ export function EventDetailDrawer({ event, open, onClose, onCloseAutoFocus }: Ev
               </div>
             </SheetHeader>
 
-            <ScrollArea className="flex-1">
+            <ScrollArea className="min-h-0 flex-1">
               <div className="flex flex-col gap-6 px-6 py-5">
                 <dl className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   <StatTile label="Time" valueClassName="font-normal">
