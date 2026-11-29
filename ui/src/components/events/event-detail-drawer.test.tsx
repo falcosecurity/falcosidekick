@@ -66,6 +66,13 @@ describe("EventDetailDrawer", () => {
     expect(within(dialog).queryByText("Tags")).not.toBeInTheDocument()
   })
 
+  test("lets the content area shrink so a long event scrolls inside the drawer", async () => {
+    renderWithProviders(<EventDetailDrawer event={event} open onClose={() => {}} />)
+    const dialog = await screen.findByRole("dialog", { name: event.rule })
+    const scrollArea = dialog.querySelector('[data-slot="scroll-area"]')!
+    expect(scrollArea).toHaveClass("min-h-0", "flex-1")
+  })
+
   test("does not render a dialog without a selected event", () => {
     renderWithProviders(<EventDetailDrawer event={null} open={false} onClose={() => {}} />)
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument()
