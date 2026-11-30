@@ -225,7 +225,12 @@ func TestWorkflowToolVersions(t *testing.T) {
 				case strings.HasPrefix(step.Uses, "actions/setup-go@"):
 					require.Equal(t, map[string]string{"go-version-file": "go.mod"}, without(step.With, "cache"), where)
 				case strings.HasPrefix(step.Uses, "oven-sh/setup-bun@"):
-					require.Equal(t, map[string]string{"bun-version-file": "ui/package.json"}, step.With, where)
+					want := map[string]string{"bun-version-file": "ui/package.json"}
+					switch file {
+					case "build-image.yml", "build.yml", "release.yml", "test.yml":
+						want["no-cache"] = "true"
+					}
+					require.Equal(t, want, step.With, where)
 				case strings.HasPrefix(step.Uses, "azure/setup-helm@"):
 					helm[where] = step.With["version"]
 				}
