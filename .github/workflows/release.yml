@@ -27,6 +27,7 @@ jobs:
   verify-provenance:
     name: Verify the release provenance generator
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     permissions:
       actions: read # Read the reusable workflow revisions resolved for this attempt.
     outputs:

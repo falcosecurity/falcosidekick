@@ -433,8 +433,15 @@ printf 'cosign %s\n' "$*" >> "$CALLS"
 func TestReleaseProvenance(t *testing.T) {
 	workflow := readWorkflow(t, "release.yml")
 	release, provenance := workflow.Jobs["release"], workflow.Jobs["provenance"]
+	preflight := workflow.Jobs["verify-provenance"]
+	require.Equal(t, map[string]string{"actions": "read"}, preflight.permissions(t))
+	require.Equal(t, "${{ steps.verify.outputs.attempt }}", preflight.Outputs["attempt"])
+	const currentAttempt = "needs.verify-provenance.outputs.attempt == github.run_attempt"
+	require.Contains(t, release.Needs, "verify-provenance")
+	require.Contains(t, release.If, currentAttempt)
+	require.ElementsMatch(t, []string{"release", "verify-provenance"}, provenance.Needs)
+	require.Equal(t, currentAttempt, provenance.If)
 	require.Equal(t, "slsa-framework/slsa-github-generator/.github/workflows/generator_generic_slsa3.yml@v2.1.0", provenance.Uses)
-	require.Equal(t, []string{"release"}, provenance.Needs)
 	require.Equal(t, map[string]string{"actions": "read", "id-token": "write", "contents": "write"}, provenance.permissions(t))
 	require.Equal(t, map[string]string{
 		"base64-subjects": "${{ needs.release.outputs.hashes }}",
