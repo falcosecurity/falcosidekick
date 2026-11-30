@@ -24,10 +24,41 @@ jobs:
     permissions:
       contents: read
 
+  verify-provenance:
+    name: Verify the release provenance generator
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read # Read the reusable workflow revisions resolved for this attempt.
+    outputs:
+      attempt: ${{ steps.verify.outputs.attempt }}
+    steps:
+      - name: Check the resolved SLSA workflow
+        id: verify
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const attempt = Number(process.env.GITHUB_RUN_ATTEMPT);
+            const { data: run } = await github.rest.actions.getWorkflowRunAttempt({
+              ...context.repo, run_id: context.runId, attempt_number: attempt,
+            });
+            const path = 'slsa-framework/slsa-github-generator/.github/workflows/generator_generic_slsa3.yml';
+            const tag = 'v2.1.0';
+            const ref = `refs/tags/${tag}`;
+            const sha = 'f7dd8c54c2067bafc12ca7a55595d5ee9b75204a';
+            const matches = (run.referenced_workflows || []).filter(w => w.path.split('@')[0] === path);
+            if (run.id !== context.runId || run.run_attempt !== attempt || matches.length !== 1 ||
+                ![`${path}@${tag}`, `${path}@${ref}`].includes(matches[0].path) ||
+                matches[0].ref !== ref || matches[0].sha !== sha) {
+              return core.setFailed('The release attempt did not resolve the expected SLSA generator.');
+            }
+            core.setOutput('attempt', String(attempt));
+
   release:
     name: goreleaser release
-    needs: [checks, lint, e2e]
-    if: github.repository == 'falcosecurity/falcosidekick' && startsWith(github.ref, 'refs/tags/v3.')
+    needs: [checks, lint, e2e, verify-provenance]
+    if: >-
+      needs.verify-provenance.outputs.attempt == github.run_attempt &&
+      github.repository == 'falcosecurity/falcosidekick' && startsWith(github.ref, 'refs/tags/v3.')
     # One group per tag, apart from snapshots: no other run can replace a queued release.
     concurrency:
       group: release-${{ github.ref }}
@@ -56,6 +87,7 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version-file: ui/package.json
+          no-cache: true
 
       - name: Set up QEMU
         uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
@@ -116,7 +148,8 @@ jobs:
           echo "hashes=$(base64 < "$checksums" | tr -d '\n')" >> "$GITHUB_OUTPUT"
 
   provenance:
-    needs: [release]
+    needs: [release, verify-provenance]
+    if: needs.verify-provenance.outputs.attempt == github.run_attempt
     permissions:
       actions: read # the generator reads the workflow path
       id-token: write # to sign the provenance
