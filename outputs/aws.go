@@ -16,6 +16,7 @@ import (
 	"github.com/DataDog/datadog-go/v5/statsd"
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/cloudwatchlogs"
 	cloudwatchlogstypes "github.com/aws/aws-sdk-go-v2/service/cloudwatchlogs/types"
 	"github.com/aws/aws-sdk-go-v2/service/kinesis"
@@ -35,11 +36,22 @@ import (
 	"github.com/falcosecurity/falcosidekick/types"
 )
 
+// awsConfigLoadOptions returns the options that make the default AWS config
+// chain honour the documented aws.accesskeyid and aws.secretaccesskey settings.
+func awsConfigLoadOptions(config *types.Configuration) []func(*awsconfig.LoadOptions) error {
+	var opts []func(*awsconfig.LoadOptions) error
+	if config.AWS.AccessKeyID != "" && config.AWS.SecretAccessKey != "" {
+		opts = append(opts, awsconfig.WithCredentialsProvider(
+			credentials.NewStaticCredentialsProvider(config.AWS.AccessKeyID, config.AWS.SecretAccessKey, "")))
+	}
+	return opts
+}
+
 // NewAWSClient returns a new output.Client for accessing the AWS API.
 func NewAWSClient(config *types.Configuration, stats *types.Statistics, promStats *types.PromStatistics,
 	otlpMetrics *otlpmetrics.OTLPMetrics, statsdClient, dogstatsdClient *statsd.Client) (*Client, error) {
 
-	awscfg, err := awsconfig.LoadDefaultConfig(context.TODO())
+	awscfg, err := awsconfig.LoadDefaultConfig(context.TODO(), awsConfigLoadOptions(config)...)
 	if err != nil {
 		utils.Log(utils.ErrorLvl, "AWS", fmt.Sprintf("Error loading AWS config: %v", err.Error()))
 		return nil, errors.New("error while loading AWS config")

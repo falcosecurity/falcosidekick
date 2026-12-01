@@ -3,6 +3,7 @@
 package outputs
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
@@ -10,9 +11,11 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/require"
@@ -68,4 +71,36 @@ func TestUploadS3SendsChecksum(t *testing.T) {
 		binary.BigEndian.PutUint32(sum, crc32.ChecksumIEEE(body))
 		require.Equal(t, base64.StdEncoding.EncodeToString(sum), headerChecksum)
 	}
+}
+
+// TestAWSConfigLoadOptionsUsesStaticKeys covers the documented aws.accesskeyid
+// and aws.secretaccesskey settings, which LoadDefaultConfig alone ignores.
+func TestAWSConfigLoadOptionsUsesStaticKeys(t *testing.T) {
+	t.Setenv("AWS_ACCESS_KEY_ID", "env-id")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "env-secret")
+	t.Setenv("AWS_SESSION_TOKEN", "")
+	t.Setenv("AWS_PROFILE", "")
+	t.Setenv("AWS_CONFIG_FILE", filepath.Join(t.TempDir(), "config"))
+	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", filepath.Join(t.TempDir(), "credentials"))
+	t.Setenv("AWS_EC2_METADATA_DISABLED", "true")
+
+	retrieve := func(accessKeyID, secretAccessKey string) aws.Credentials {
+		t.Helper()
+		config := &types.Configuration{}
+		config.AWS.AccessKeyID = accessKeyID
+		config.AWS.SecretAccessKey = secretAccessKey
+		awscfg, err := awsconfig.LoadDefaultConfig(context.Background(), awsConfigLoadOptions(config)...)
+		require.NoError(t, err)
+		creds, err := awscfg.Credentials.Retrieve(context.Background())
+		require.NoError(t, err)
+		return creds
+	}
+
+	creds := retrieve("config-id", "config-secret")
+	require.Equal(t, "config-id", creds.AccessKeyID)
+	require.Equal(t, "config-secret", creds.SecretAccessKey)
+
+	// Without both keys the default chain still applies.
+	require.Equal(t, "env-id", retrieve("", "").AccessKeyID)
+	require.Equal(t, "env-id", retrieve("config-id", "").AccessKeyID)
 }
