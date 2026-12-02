@@ -48,6 +48,7 @@ const (
 
 	contentTypeJSON   = "application/json"
 	contentTypeNDJSON = "application/x-ndjson"
+	checksumNone      = "none"
 )
 
 // bucketPattern also accepts the dotted names some S3-compatible stores allow.
@@ -62,13 +63,24 @@ var cannedACLs = func() []string {
 	return values
 }()
 
+var checksumAlgorithms = func() []string {
+	algs := s3types.ChecksumAlgorithm("").Values()
+	values := make([]string, 0, len(algs)+1)
+	values = append(values, checksumNone)
+	for _, v := range algs {
+		values = append(values, strings.ToLower(string(v)))
+	}
+	return values
+}()
+
 type config struct {
-	Bucket           string `mapstructure:"bucket"`
-	Prefix           string `mapstructure:"prefix"`
-	ObjectCannedACL  string `mapstructure:"object_canned_acl"`
-	sharedaws.Config `mapstructure:",squash"`
-	Runtime          output.RuntimeConfig `mapstructure:"runtime"`
-	UsePathStyle     bool                 `mapstructure:"use_path_style"`
+	Bucket            string `mapstructure:"bucket"`
+	Prefix            string `mapstructure:"prefix"`
+	ObjectCannedACL   string `mapstructure:"object_canned_acl"`
+	ChecksumAlgorithm string `mapstructure:"checksum_algorithm"`
+	sharedaws.Config  `mapstructure:",squash"`
+	Runtime           output.RuntimeConfig `mapstructure:"runtime"`
+	UsePathStyle      bool                 `mapstructure:"use_path_style"`
 }
 
 // OutputType describes the AWS S3 output for the catalog.
@@ -91,6 +103,10 @@ var OutputType = output.Type{
 				Name: "object_canned_acl", Type: "enum", Values: cannedACLs, Label: "Object Canned ACL",
 				Description: "Canned ACL set on every object written. Empty sends none: buckets created since April 2023 disable ACLs " +
 					"and refuse all but `bucket-owner-full-control`.",
+			},
+			{
+				Name: "checksum_algorithm", Type: "enum", Values: checksumAlgorithms, Default: strings.ToLower(string(s3types.ChecksumAlgorithmCrc32)), Label: "Checksum Algorithm",
+				Description: "Integrity checksum algorithm sent on PutObject requests (`crc32` by default for Object Lock compatibility; set `none` for S3-compatible stores that reject `aws-chunked` trailing checksums).",
 			},
 			{
 				Name: "use_path_style", Type: "bool", Default: false, Label: "Path-style addressing (for S3-compatible endpoints)",
@@ -119,6 +135,12 @@ func (c *config) validate() utils.ValidationErrors {
 	if c.ObjectCannedACL != "" && !slices.Contains(cannedACLs, c.ObjectCannedACL) {
 		errs.Add("object_canned_acl", "must be one of "+strings.Join(cannedACLs, "/"))
 	}
+	c.ChecksumAlgorithm = strings.ToLower(strings.TrimSpace(c.ChecksumAlgorithm))
+	if c.ChecksumAlgorithm == "" {
+		c.ChecksumAlgorithm = strings.ToLower(string(s3types.ChecksumAlgorithmCrc32))
+	} else if !slices.Contains(checksumAlgorithms, c.ChecksumAlgorithm) {
+		errs.Add("checksum_algorithm", "must be one of "+strings.Join(checksumAlgorithms, "/"))
+	}
 	if len(errs) > 0 {
 		return errs
 	}
@@ -137,7 +159,12 @@ func createOutput(raw map[string]any, _ output.Deps) (output.Driver, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", name, err)
 	}
-	client := s3.NewFromConfig(awsCfg, func(o *s3.Options) { o.UsePathStyle = cfg.UsePathStyle })
+	client := s3.NewFromConfig(awsCfg, func(o *s3.Options) {
+		o.UsePathStyle = cfg.UsePathStyle
+		if cfg.ChecksumAlgorithm == checksumNone {
+			o.RequestChecksumCalculation = sdkaws.RequestChecksumCalculationWhenRequired
+		}
+	})
 	return &driver{client: client, cfg: cfg}, nil
 }
 
@@ -169,15 +196,18 @@ func (d *driver) SendBatch(ctx context.Context, events []*event.Event) error {
 }
 
 func (d *driver) put(ctx context.Context, key string, body []byte, contentType string) error {
-	_, err := d.client.PutObject(ctx, &s3.PutObjectInput{
+	input := &s3.PutObjectInput{
 		Bucket:      sdkaws.String(d.cfg.Bucket),
 		Key:         sdkaws.String(key),
 		Body:        bytes.NewReader(body),
 		ContentType: sdkaws.String(contentType),
 		ACL:         s3types.ObjectCannedACL(d.cfg.ObjectCannedACL),
+	}
+	if d.cfg.ChecksumAlgorithm != "" && d.cfg.ChecksumAlgorithm != checksumNone {
 		// Object Lock buckets reject PutObject requests carrying no integrity value.
-		ChecksumAlgorithm: s3types.ChecksumAlgorithmCrc32,
-	})
+		input.ChecksumAlgorithm = s3types.ChecksumAlgorithm(strings.ToUpper(d.cfg.ChecksumAlgorithm))
+	}
+	_, err := d.client.PutObject(ctx, input)
 	return d.cfg.WrapError(name, opPutObject, err)
 }
 
