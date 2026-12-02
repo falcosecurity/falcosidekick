@@ -65,6 +65,9 @@ func TestCreateValidation(t *testing.T) {
 		{name: "short bucket", cfg: map[string]any{"bucket": "ab"}, wantErr: "bucket: invalid bucket name"},
 		{name: "double dot bucket", cfg: map[string]any{"bucket": "a..b"}, wantErr: "bucket: invalid bucket name"},
 		{name: "bad acl", cfg: map[string]any{"bucket": bucket, "object_canned_acl": "everyone"}, wantErr: "object_canned_acl: must be one of"},
+		{name: "checksum none", cfg: map[string]any{"bucket": bucket, "checksum_algorithm": "none"}},
+		{name: "checksum sha256", cfg: map[string]any{"bucket": bucket, "checksum_algorithm": "SHA256"}},
+		{name: "bad checksum", cfg: map[string]any{"bucket": bucket, "checksum_algorithm": "invalid"}, wantErr: "checksum_algorithm: must be one of"},
 		{name: "unknown key", cfg: map[string]any{"bucket": bucket, "bukket": "x"}, wantErr: "unknown keys: bukket"},
 		{name: "minimum_priority only under runtime", cfg: map[string]any{"bucket": bucket, "minimum_priority": "error"}, wantErr: "unknown keys"},
 		{name: "shared aws validation", cfg: map[string]any{"bucket": bucket, "access_key_id": "a"}, wantErr: "secret_access_key: is required"},
@@ -274,4 +277,35 @@ func TestUnreachableIsTransient(t *testing.T) {
 
 func errorsIsMisconfigured(err error) bool {
 	return errors.Is(err, output.ErrMisconfigured)
+}
+
+func TestChecksumAlgorithmNone(t *testing.T) {
+	awstest.Isolate(t)
+	rec, server := testutil.NewRecorder(t, http.StatusOK, "")
+	d := newDriver(t, server.URL, map[string]any{"checksum_algorithm": "none"})
+
+	evt := testutil.CreateValidEvent()
+	require.NoError(t, d.Send(context.Background(), evt))
+
+	reqs := rec.Received()
+	require.Len(t, reqs, 1)
+	req := reqs[0]
+	assert.Empty(t, req.Header.Get("X-Amz-Sdk-Checksum-Algorithm"))
+	assert.Empty(t, req.Header.Get("X-Amz-Trailer"))
+	assert.NotContains(t, req.Header.Get("Content-Encoding"), "aws-chunked")
+	want, err := json.Marshal(evt)
+	require.NoError(t, err)
+	assert.JSONEq(t, string(want), string(req.Body))
+}
+
+func TestChecksumAlgorithmDefaultCRC32(t *testing.T) {
+	awstest.Isolate(t)
+	rec, server := testutil.NewRecorder(t, http.StatusOK, "")
+	d := newDriver(t, server.URL, nil)
+
+	require.NoError(t, d.Send(context.Background(), testutil.CreateValidEvent()))
+
+	reqs := rec.Received()
+	require.Len(t, reqs, 1)
+	assert.Equal(t, "CRC32", reqs[0].Header.Get("X-Amz-Sdk-Checksum-Algorithm"))
 }
