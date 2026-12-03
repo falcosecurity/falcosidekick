@@ -354,6 +354,27 @@
             ]
           },
           {
+            "default": "crc32",
+            "description": "Integrity checksum algorithm sent on PutObject requests (`crc32` by default for Object Lock compatibility; set `none` for S3-compatible stores that reject `aws-chunked` trailing checksums).",
+            "label": "Checksum Algorithm",
+            "name": "checksum_algorithm",
+            "required": false,
+            "type": "enum",
+            "values": [
+              "none",
+              "crc32",
+              "crc32c",
+              "sha1",
+              "sha256",
+              "crc64nvme",
+              "sha512",
+              "md5",
+              "xxhash64",
+              "xxhash3",
+              "xxhash128"
+            ]
+          },
+          {
             "default": false,
             "description": "Addresses the bucket in the path, as `https://host/bucket/key`, instead of in the host name; S3-compatible stores such as MinIO often need it.",
             "label": "Path-style addressing (for S3-compatible endpoints)",
