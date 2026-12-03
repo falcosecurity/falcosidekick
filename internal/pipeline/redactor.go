@@ -19,6 +19,7 @@ package pipeline
 import (
 	"fmt"
 	"regexp"
+	"sort"
 	"strings"
 
 	"github.com/docker/portcullis"
@@ -55,68 +56,102 @@ func newRedactor(cfg output.RedactionConfig) (*redactor, error) {
 	return r, nil
 }
 
+// timePrefix matches the event time Falco puts at the start of output, e.g. "16:31:56.746609046: " or
+// "2026-12-03T16:31:56.746609046+0000: ". Its nanoseconds look like a US SSN to the built-in rules.
+var timePrefix = regexp.MustCompile(`^(?:\d{4}-\d{2}-\d{2}T)?\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?: `)
+
 func (r *redactor) redactEvent(evt *event.Event) {
-	evt.Output = r.redact(evt.Output)
+	evt.Output = r.redactOutput(evt.Output)
 	for k, v := range evt.OutputFields {
-		if s, ok := v.(string); ok {
-			evt.OutputFields[k] = r.redact(s)
-		}
+		evt.OutputFields[k] = r.redactValue(v)
 	}
 }
 
-// redact applies the user rules first, then the built-in ones.
+// redactOutput redacts an output line without touching the leading event time.
+func (r *redactor) redactOutput(s string) string {
+	prefix := timePrefix.FindString(s)
+	return prefix + r.redact(s[len(prefix):])
+}
+
+// redactValue redacts strings inside output fields, including lists and nested objects.
+func (r *redactor) redactValue(v any) any {
+	switch typed := v.(type) {
+	case string:
+		return r.redact(typed)
+	case []any:
+		for i := range typed {
+			typed[i] = r.redactValue(typed[i])
+		}
+	case map[string]any:
+		for k, item := range typed {
+			typed[k] = r.redactValue(item)
+		}
+	}
+	return v
+}
+
+// userSpan is the part of a string a user rule masks, from start to end, after keeping the first keep bytes.
+type userSpan struct {
+	start, end, keep int
+}
+
+// redact applies the user rules, then the built-in ones on the text the user rules left alone,
+// so a user rule always wins on the span it matched.
 func (r *redactor) redact(s string) string {
 	if s == "" {
 		return s
 	}
-	for _, rule := range r.rules {
-		s = rule.apply(s, r.mask)
+	spans := r.userSpans(s)
+	if len(spans) == 0 {
+		return r.redactBuiltin(s)
 	}
-	if r.builtin {
-		s = r.redactBuiltin(s)
-	}
-	return s
-}
-
-func (r *redactor) redactBuiltin(s string) string {
-	matches := portcullis.Find(s)
-	if len(matches) == 0 {
-		return s
-	}
+	sort.Slice(spans, func(i, j int) bool { return spans[i].start < spans[j].start })
 	var b strings.Builder
 	cursor := 0
-	for _, m := range matches {
-		_, _ = b.WriteString(s[cursor:m.Start])
+	for _, sp := range spans {
+		_, _ = b.WriteString(r.redactBuiltin(s[cursor:sp.start]))
+		_, _ = b.WriteString(s[sp.start : sp.start+sp.keep])
 		_, _ = b.WriteString(r.mask)
-		cursor = m.End
+		cursor = sp.end
 	}
-	_, _ = b.WriteString(s[cursor:])
+	_, _ = b.WriteString(r.redactBuiltin(s[cursor:]))
 	return b.String()
 }
 
-// apply masks the first capture group of every match, or the whole match when the pattern has no group.
-func (rule redactionRule) apply(s, mask string) string {
-	idx := rule.re.FindAllStringSubmatchIndex(s, -1)
-	if len(idx) == 0 {
+// userSpans finds the secrets of every user rule. A rule that comes first wins over an overlapping later one.
+func (r *redactor) userSpans(s string) []userSpan {
+	var spans []userSpan
+	for _, rule := range r.rules {
+		for _, m := range rule.re.FindAllStringSubmatchIndex(s, -1) {
+			start, end := m[0], m[1]
+			if len(m) >= 4 && m[2] >= 0 {
+				start, end = m[2], m[3]
+			}
+			if end <= start || overlaps(spans, start, end) {
+				continue
+			}
+			spans = append(spans, userSpan{start: start, end: end, keep: keepPrefixLen(s[start:end], rule.keep)})
+		}
+	}
+	return spans
+}
+
+func overlaps(spans []userSpan, start, end int) bool {
+	for _, sp := range spans {
+		if start < sp.end && end > sp.start {
+			return true
+		}
+	}
+	return false
+}
+
+// redactBuiltin masks the built-in matches. portcullis.Redact merges overlapping matches,
+// so two secrets back to back are both masked.
+func (r *redactor) redactBuiltin(s string) string {
+	if !r.builtin || s == "" {
 		return s
 	}
-	var b strings.Builder
-	cursor := 0
-	for _, m := range idx {
-		start, end := m[0], m[1]
-		if len(m) >= 4 && m[2] >= 0 {
-			start, end = m[2], m[3]
-		}
-		if start < cursor {
-			continue
-		}
-		start += keepPrefixLen(s[start:end], rule.keep)
-		_, _ = b.WriteString(s[cursor:start])
-		_, _ = b.WriteString(mask)
-		cursor = end
-	}
-	_, _ = b.WriteString(s[cursor:])
-	return b.String()
+	return strings.ReplaceAll(portcullis.Redact(s), portcullis.Marker, r.mask)
 }
 
 // keepPrefixLen returns the byte length of the first keep characters of secret.

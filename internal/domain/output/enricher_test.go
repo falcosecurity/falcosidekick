@@ -79,6 +79,12 @@ func TestRedactionConfigValidate(t *testing.T) {
 		{name: "invalid pattern", mutate: func(c *RedactionConfig) {
 			c.Rules = []RedactionRule{{Name: "r", Pattern: "(unclosed"}}
 		}, wantErr: "redaction.rules[0].pattern"},
+		{name: "pattern matching the empty string", mutate: func(c *RedactionConfig) {
+			c.Rules = []RedactionRule{{Name: "r", Pattern: "x*"}}
+		}, wantErr: "must not match the empty string"},
+		{name: "group that may be empty is fine", mutate: func(c *RedactionConfig) {
+			c.Rules = []RedactionRule{{Name: "r", Pattern: `password=(\S*)`}}
+		}},
 		{name: "negative keep", mutate: func(c *RedactionConfig) {
 			c.Rules = []RedactionRule{{Name: "r", Pattern: "x", Keep: -1}}
 		}, wantErr: "redaction.rules[0].keep"},
