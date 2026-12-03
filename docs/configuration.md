@@ -145,7 +145,9 @@ Sidekick reads the JSON of Falco's `http_output` (`json_output: true`).
 | `enabled` | `false` by default |
 | `builtin_rules` | `true` by default: the patterns of [portcullis](https://github.com/docker/portcullis) for cloud credentials, API tokens and database connection-string passwords |
 | `mask` | the text a secret is replaced with, `[REDACTED]` by default |
-| `rules` | extra rules, each with a `name` and a regular expression `pattern`. When the pattern has a capture group, only the first group is masked; otherwise the whole match is. `keep` leaves the first characters of the secret in place, to tell secrets apart; a secret not longer than `keep` is masked whole |
+| `rules` | extra rules, each with a `name` and a regular expression `pattern`. When the pattern has a capture group, only the first group is masked; otherwise the whole match is. `keep` leaves the first characters of the secret in place, to tell secrets apart; a secret not longer than `keep` is masked whole. A pattern must not match the empty string. Rules can only be set in the file, not from the environment |
+
+A rule you write wins on the span it matched: the built-in rules only look at the rest of the text. The event time at the start of `output` is never masked.
 
 The rules run on the event once its custom and templated fields are set, so a templated field that copies a secret is masked too. They run before truncation.
 

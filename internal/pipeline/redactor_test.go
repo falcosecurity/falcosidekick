@@ -22,6 +22,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/falcosecurity/falcosidekick/internal/domain/event"
 	"github.com/falcosecurity/falcosidekick/internal/domain/output"
 )
 
@@ -131,6 +132,22 @@ func TestRedactorBuiltinRulesOff(t *testing.T) {
 	assert.Equal(t, "AWS_ACCESS_KEY_ID=AKIARZPUZDIKQEXAMPLE X", r.redact(in))
 }
 
+func TestRedactorNestedFields(t *testing.T) {
+	r, err := newRedactor(output.RedactionConfig{
+		Enabled: true,
+		Mask:    "X",
+		Rules:   []output.RedactionRule{{Name: "pw", Pattern: `--password=(\S+)`}},
+	})
+	require.NoError(t, err)
+	evt := &event.Event{OutputFields: map[string]any{
+		"list": []any{"--password=topsecret", "plain", int64(3)},
+		"obj":  map[string]any{"a": "--password=hunter2", "b": []any{"--password=zzz"}},
+	}}
+	r.redactEvent(evt)
+	assert.Equal(t, []any{"--password=X", "plain", int64(3)}, evt.OutputFields["list"])
+	assert.Equal(t, map[string]any{"a": "--password=X", "b": []any{"--password=X"}}, evt.OutputFields["obj"])
+}
+
 func TestEnricherRedactsOutputAndFields(t *testing.T) {
 	cfg := testEnricherConfig()
 	cfg.TemplatedFields = map[string]string{"copy": `{{ index . "proc.cmdline" }}`}
@@ -146,11 +163,73 @@ func TestEnricherRedactsOutputAndFields(t *testing.T) {
 	evt.Output = "Database client run (cmdline=psql postgresql://app:EAzndiaZ@db:5432/appdb)"
 	evt.OutputFields["proc.cmdline"] = "psql postgresql://app:EAzndiaZ@db:5432/appdb"
 	evt.OutputFields["proc.pid"] = int64(42)
+	evt.OutputFields["list"] = []any{"psql postgresql://app:EAzndiaZ@db:5432/appdb", "plain"}
 	e.Enrich(evt)
+	assert.Equal(t, []any{"psql postgresql://app:*****@db:5432/appdb", "plain"}, evt.OutputFields["list"])
 
 	assert.Equal(t, "Database client run (cmdline=psql postgresql://app:*****@db:5432/appdb)", evt.Output)
 	assert.Equal(t, "psql postgresql://app:*****@db:5432/appdb", evt.OutputFields["proc.cmdline"])
 	assert.Equal(t, "psql postgresql://app:*****@db:5432/appdb", evt.OutputFields["copy"], "a templated copy is redacted too")
 	assert.Equal(t, int64(42), evt.OutputFields["proc.pid"])
 	assert.Equal(t, "bash", evt.OutputFields["proc.name"])
+}
+
+func TestRedactorKeepsFalcoTimestamp(t *testing.T) {
+	r, err := newRedactor(output.RedactionConfig{Enabled: true, BuiltinRules: true, Mask: "[REDACTED]"})
+	require.NoError(t, err)
+
+	tests := []struct{ name, in, want string }{
+		{
+			name: "plain time",
+			in:   "16:31:56.746609046: Error File below a known binary directory opened for writing (user=root command=touch /bin/hack file=/bin/hack)",
+			want: "16:31:56.746609046: Error File below a known binary directory opened for writing (user=root command=touch /bin/hack file=/bin/hack)",
+		},
+		{
+			name: "iso 8601",
+			in:   "2026-12-03T16:31:56.746609046+0000: Error File below a known binary directory opened for writing (user=root file=/bin/hack)",
+			want: "2026-12-03T16:31:56.746609046+0000: Error File below a known binary directory opened for writing (user=root file=/bin/hack)",
+		},
+		{
+			name: "secret after the time is still masked",
+			in:   "16:31:56.746609046: Warning key AKIARZPUZDIKQEXAMPLE used",
+			want: "16:31:56.746609046: Warning key [REDACTED] used",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, r.redactOutput(tt.in))
+		})
+	}
+}
+
+func TestRedactorBuiltinOverlaps(t *testing.T) {
+	r, err := newRedactor(output.RedactionConfig{Enabled: true, BuiltinRules: true, Mask: "[REDACTED]"})
+	require.NoError(t, err)
+
+	stripe := "sk_" + "live_" + "51H8abcdefghijklmnopqrstuvwx"
+	jwt := "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U"
+	got := r.redact(stripe + jwt)
+	assert.Equal(t, "[REDACTED]", got, "a stripe key right before a jwt")
+
+	slack := "https://hooks." + "slack.com/services/" + "T00000000/B00000000/" + "XXXXXXXXXXXXXXXXXXXXXXXX"
+	got = r.redact(slack + "AKIARZPUZDIKQEXAMPLE")
+	assert.NotContains(t, got, "RZPUZDIKQEXAMPLE")
+	assert.NotContains(t, got, "hooks.slack.com")
+}
+
+func TestRedactorUserRuleWinsOverBuiltin(t *testing.T) {
+	r, err := newRedactor(output.RedactionConfig{
+		Enabled:      true,
+		BuiltinRules: true,
+		Mask:         "[REDACTED]",
+		Rules:        []output.RedactionRule{{Name: "pg", Pattern: `postgresql://[^:/]+:([^@]+)@`, Keep: 2}},
+	})
+	require.NoError(t, err)
+	assert.Equal(t,
+		"psql postgresql://app:EA[REDACTED]@db:5432/appdb",
+		r.redact("psql postgresql://app:EAzndiaZ@db:5432/appdb"))
+	assert.Equal(t,
+		"psql postgresql://app:EA[REDACTED]@db:5432/appdb key=[REDACTED]",
+		r.redact("psql postgresql://app:EAzndiaZ@db:5432/appdb key=AKIARZPUZDIKQEXAMPLE"),
+		"built-in rules still apply to the rest of the text")
 }

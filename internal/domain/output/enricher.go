@@ -94,8 +94,10 @@ func (c *RedactionConfig) validate(errs *utils.ValidationErrors) {
 		}
 		if r.Pattern == "" {
 			errs.Add(key+".pattern", "must not be empty")
-		} else if _, err := regexp.Compile(r.Pattern); err != nil {
+		} else if re, err := regexp.Compile(r.Pattern); err != nil {
 			errs.Add(key+".pattern", "is not a valid regular expression")
+		} else if re.MatchString("") {
+			errs.Add(key+".pattern", "must not match the empty string")
 		}
 	}
 }
