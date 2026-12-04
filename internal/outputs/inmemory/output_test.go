@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"slices"
 	"testing"
 	"time"
 
@@ -649,6 +650,41 @@ func TestSearchSortByPriority(t *testing.T) {
 	require.Len(t, result.Events, 3)
 	assert.Equal(t, event.PriorityEmergency, result.Events[0].Priority)
 	assert.Equal(t, event.PriorityDebug, result.Events[2].Priority)
+}
+
+// Events equal on the sort field keep the order they were stored in, reversed by a descending sort, so
+// that the pages of one search neither repeat nor skip an event.
+func TestSearchPagesDoNotOverlapOnEqualSortKeys(t *testing.T) {
+	ctx := context.Background()
+	const capacity, sent, limit = 30, 40, 10
+	o := createTestOutput(capacity)
+	now := time.Now()
+	stored := make([]string, 0, sent)
+	for i := range sent {
+		evt := testEvent(fmt.Sprintf("rule-%02d", i), event.PriorityWarning, "syscall", now.Add(time.Duration(i)*time.Second))
+		stored = append(stored, evt.UUID)
+		require.NoError(t, o.Send(ctx, evt))
+	}
+	// The ring wrapped: the oldest events are gone and the oldest kept one is no longer at its start.
+	stored = stored[sent-capacity:]
+
+	for _, sortBy := range []string{fieldPriority, fieldSource} {
+		for _, desc := range []bool{false, true} {
+			want := slices.Clone(stored)
+			if desc {
+				slices.Reverse(want)
+			}
+			got := make([]string, 0, capacity)
+			for page := 1; page <= capacity/limit; page++ {
+				result, err := o.Search(ctx, &output.SearchQuery{SortBy: sortBy, SortDesc: desc, Page: page, Limit: limit})
+				require.NoError(t, err)
+				for i := range result.Events {
+					got = append(got, result.Events[i].UUID)
+				}
+			}
+			assert.Equal(t, want, got, "sort_by=%s sort_desc=%v", sortBy, desc)
+		}
+	}
 }
 
 func TestSearchSortAscendingTimestamp(t *testing.T) {
