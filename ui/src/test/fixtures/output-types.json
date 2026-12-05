@@ -354,6 +354,23 @@
             ]
           },
           {
+            "default": "crc32",
+            "description": "Checksum sent with every PutObject. `crc32`, the default, is required by Object Lock buckets; `none` sends no checksum, for S3-compatible stores that reject trailing checksums.",
+            "label": "Checksum Algorithm",
+            "name": "checksum_algorithm",
+            "required": false,
+            "type": "enum",
+            "values": [
+              "none",
+              "crc32",
+              "crc32c",
+              "crc64nvme",
+              "sha1",
+              "sha256",
+              "sha512"
+            ]
+          },
+          {
             "default": false,
             "description": "Addresses the bucket in the path, as `https://host/bucket/key`, instead of in the host name; S3-compatible stores such as MinIO often need it.",
             "label": "Path-style addressing (for S3-compatible endpoints)",

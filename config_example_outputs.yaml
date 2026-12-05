@@ -322,6 +322,7 @@ outputs:
   #   prefix: falco                      # empty writes the keys at the bucket root
   #   # object_canned_acl: bucket-owner-full-control  # unset sends no ACL
   #   # use_path_style: true             # path-style URLs, for most S3-compatible stores
+  #   # checksum_algorithm: crc32        # default crc32 (for Object Lock); none for stores rejecting trailing checksums
   #   # One object per event: <prefix>/<YYYY-MM-DD>/<event time>_<uuid>.json, in UTC,
   #   # the time in basic ISO 8601 (20260102T150405.000000000Z).
   #   # With runtime.batching one object per batch, one JSON event per line:
