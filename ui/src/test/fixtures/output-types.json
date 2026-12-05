@@ -355,7 +355,7 @@
           },
           {
             "default": "crc32",
-            "description": "Integrity checksum algorithm sent on PutObject requests (`crc32` by default for Object Lock compatibility; set `none` for S3-compatible stores that reject `aws-chunked` trailing checksums).",
+            "description": "Checksum sent with every PutObject. `crc32`, the default, is required by Object Lock buckets; `none` sends no checksum, for S3-compatible stores that reject trailing checksums.",
             "label": "Checksum Algorithm",
             "name": "checksum_algorithm",
             "required": false,
@@ -364,14 +364,10 @@
               "none",
               "crc32",
               "crc32c",
+              "crc64nvme",
               "sha1",
               "sha256",
-              "crc64nvme",
-              "sha512",
-              "md5",
-              "xxhash64",
-              "xxhash3",
-              "xxhash128"
+              "sha512"
             ]
           },
           {
