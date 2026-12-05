@@ -20,9 +20,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -66,7 +71,9 @@ func TestCreateValidation(t *testing.T) {
 		{name: "double dot bucket", cfg: map[string]any{"bucket": "a..b"}, wantErr: "bucket: invalid bucket name"},
 		{name: "bad acl", cfg: map[string]any{"bucket": bucket, "object_canned_acl": "everyone"}, wantErr: "object_canned_acl: must be one of"},
 		{name: "checksum none", cfg: map[string]any{"bucket": bucket, "checksum_algorithm": "none"}},
-		{name: "checksum sha256", cfg: map[string]any{"bucket": bucket, "checksum_algorithm": "SHA256"}},
+		{name: "checksum sha256", cfg: map[string]any{"bucket": bucket, "checksum_algorithm": "sha256"}},
+		{name: "checksum upper case", cfg: map[string]any{"bucket": bucket, "checksum_algorithm": "SHA256"}, wantErr: "checksum_algorithm: must be one of"},
+		{name: "checksum the SDK cannot compute", cfg: map[string]any{"bucket": bucket, "checksum_algorithm": "md5"}, wantErr: "checksum_algorithm: must be one of"},
 		{name: "bad checksum", cfg: map[string]any{"bucket": bucket, "checksum_algorithm": "invalid"}, wantErr: "checksum_algorithm: must be one of"},
 		{name: "unknown key", cfg: map[string]any{"bucket": bucket, "bukket": "x"}, wantErr: "unknown keys: bukket"},
 		{name: "minimum_priority only under runtime", cfg: map[string]any{"bucket": bucket, "minimum_priority": "error"}, wantErr: "unknown keys"},
@@ -308,4 +315,35 @@ func TestChecksumAlgorithmDefaultCRC32(t *testing.T) {
 	reqs := rec.Received()
 	require.Len(t, reqs, 1)
 	assert.Equal(t, "CRC32", reqs[0].Header.Get("X-Amz-Sdk-Checksum-Algorithm"))
+}
+
+func TestChecksumTrailerOverTLS(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		extra   map[string]any
+		trailer string
+	}{
+		{name: "default", trailer: "x-amz-checksum-crc32"},
+		{name: "none", extra: map[string]any{"checksum_algorithm": "none"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			awstest.Isolate(t)
+			rec := &testutil.Recorder{Status: http.StatusOK}
+			server := httptest.NewTLSServer(rec)
+			t.Cleanup(server.Close)
+			caFile := filepath.Join(t.TempDir(), "ca.pem")
+			require.NoError(t, os.WriteFile(caFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}), 0o600))
+			extra := map[string]any{"tls": map[string]any{"ca_file": caFile}}
+			maps.Copy(extra, tt.extra)
+			d := newDriver(t, server.URL, extra)
+
+			require.NoError(t, d.Send(context.Background(), testutil.CreateValidEvent()))
+			reqs := rec.Received()
+			require.Len(t, reqs, 1)
+			assert.Equal(t, tt.trailer, reqs[0].Header.Get("X-Amz-Trailer"))
+			if tt.trailer == "" {
+				assert.Equal(t, "UNSIGNED-PAYLOAD", reqs[0].Header.Get("X-Amz-Content-Sha256"))
+			}
+		})
+	}
 }

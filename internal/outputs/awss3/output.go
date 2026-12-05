@@ -63,15 +63,8 @@ var cannedACLs = func() []string {
 	return values
 }()
 
-var checksumAlgorithms = func() []string {
-	algs := s3types.ChecksumAlgorithm("").Values()
-	values := make([]string, 0, len(algs)+1)
-	values = append(values, checksumNone)
-	for _, v := range algs {
-		values = append(values, strings.ToLower(string(v)))
-	}
-	return values
-}()
+// checksumAlgorithms are the values the SDK can compute; the other S3 algorithms fail before sending.
+var checksumAlgorithms = []string{checksumNone, "crc32", "crc32c", "crc64nvme", "sha1", "sha256", "sha512"}
 
 type config struct {
 	Bucket            string `mapstructure:"bucket"`
@@ -106,7 +99,8 @@ var OutputType = output.Type{
 			},
 			{
 				Name: "checksum_algorithm", Type: "enum", Values: checksumAlgorithms, Default: strings.ToLower(string(s3types.ChecksumAlgorithmCrc32)), Label: "Checksum Algorithm",
-				Description: "Integrity checksum algorithm sent on PutObject requests (`crc32` by default for Object Lock compatibility; set `none` for S3-compatible stores that reject `aws-chunked` trailing checksums).",
+				Description: "Checksum sent with every PutObject. `crc32`, the default, is required by Object Lock buckets; `none` sends no checksum, " +
+					"for S3-compatible stores that reject trailing checksums.",
 			},
 			{
 				Name: "use_path_style", Type: "bool", Default: false, Label: "Path-style addressing (for S3-compatible endpoints)",
@@ -135,10 +129,7 @@ func (c *config) validate() utils.ValidationErrors {
 	if c.ObjectCannedACL != "" && !slices.Contains(cannedACLs, c.ObjectCannedACL) {
 		errs.Add("object_canned_acl", "must be one of "+strings.Join(cannedACLs, "/"))
 	}
-	c.ChecksumAlgorithm = strings.ToLower(strings.TrimSpace(c.ChecksumAlgorithm))
-	if c.ChecksumAlgorithm == "" {
-		c.ChecksumAlgorithm = strings.ToLower(string(s3types.ChecksumAlgorithmCrc32))
-	} else if !slices.Contains(checksumAlgorithms, c.ChecksumAlgorithm) {
+	if c.ChecksumAlgorithm != "" && !slices.Contains(checksumAlgorithms, c.ChecksumAlgorithm) {
 		errs.Add("checksum_algorithm", "must be one of "+strings.Join(checksumAlgorithms, "/"))
 	}
 	if len(errs) > 0 {
@@ -203,8 +194,12 @@ func (d *driver) put(ctx context.Context, key string, body []byte, contentType s
 		ContentType: sdkaws.String(contentType),
 		ACL:         s3types.ObjectCannedACL(d.cfg.ObjectCannedACL),
 	}
-	if d.cfg.ChecksumAlgorithm != "" && d.cfg.ChecksumAlgorithm != checksumNone {
+	switch d.cfg.ChecksumAlgorithm {
+	case checksumNone:
+	case "":
 		// Object Lock buckets reject PutObject requests carrying no integrity value.
+		input.ChecksumAlgorithm = s3types.ChecksumAlgorithmCrc32
+	default:
 		input.ChecksumAlgorithm = s3types.ChecksumAlgorithm(strings.ToUpper(d.cfg.ChecksumAlgorithm))
 	}
 	_, err := d.client.PutObject(ctx, input)
