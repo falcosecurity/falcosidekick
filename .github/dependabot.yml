@@ -44,10 +44,6 @@ updates:
     target-branch: "2.x"
     schedule:
       interval: "weekly"
-    ignore:
-      # v1.1.5 declares go 1.27.4, newer than the toolchain this module is pinned to
-      - dependency-name: "github.com/docker/portcullis"
-        versions: [">1.1.4"]
     groups:
       gomod:
         update-types:

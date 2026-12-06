@@ -217,19 +217,42 @@ func TestRedactorBuiltinOverlaps(t *testing.T) {
 	assert.NotContains(t, got, "hooks.slack.com")
 }
 
-func TestRedactorUserRuleWinsOverBuiltin(t *testing.T) {
-	r, err := newRedactor(output.RedactionConfig{
-		Enabled:      true,
-		BuiltinRules: true,
-		Mask:         "[REDACTED]",
-		Rules:        []output.RedactionRule{{Name: "pg", Pattern: `postgresql://[^:/]+:([^@]+)@`, Keep: 2}},
-	})
-	require.NoError(t, err)
+func TestRedactorBuiltinRulesRunFirst(t *testing.T) {
+	newWithRule := func(pattern string, keep int) *redactor {
+		r, err := newRedactor(output.RedactionConfig{
+			Enabled:      true,
+			BuiltinRules: true,
+			Mask:         "[REDACTED]",
+			Rules:        []output.RedactionRule{{Name: "rule", Pattern: pattern, Keep: keep}},
+		})
+		require.NoError(t, err)
+		return r
+	}
+
+	r := newWithRule(`--password=(\S+)`, 2)
 	assert.Equal(t,
-		"psql postgresql://app:EA[REDACTED]@db:5432/appdb",
-		r.redact("psql postgresql://app:EAzndiaZ@db:5432/appdb"))
+		"mysql -u app --password=EA[REDACTED] appdb",
+		r.redact("mysql -u app --password=EAzndiaZ appdb"))
 	assert.Equal(t,
-		"psql postgresql://app:EA[REDACTED]@db:5432/appdb key=[REDACTED]",
-		r.redact("psql postgresql://app:EAzndiaZ@db:5432/appdb key=AKIARZPUZDIKQEXAMPLE"),
+		"mysql -u app --password=EA[REDACTED] appdb key=[REDACTED]",
+		r.redact("mysql -u app --password=EAzndiaZ appdb key=AKIARZPUZDIKQEXAMPLE"),
 		"built-in rules still apply to the rest of the text")
+
+	r = newWithRule(`://([^:@/]+)[:@]`, 0)
+	assert.Equal(t,
+		"psql postgresql://[REDACTED]:[REDACTED]@db:5432/appdb",
+		r.redact("psql postgresql://app:EAzndiaZ@db:5432/appdb"),
+		"a rule on the user must not leave the password in clear")
+
+	r = newWithRule(`(?i)key\s*[=:]\s*(\w+)`, 0)
+	out := r.redact("AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY")
+	assert.NotContains(t, out, "K7MDENG")
+	assert.NotContains(t, out, "wJalrXUtnFEMI")
+	assert.NotContains(t, out, "bPxRfiCYEXAMPLEKEY")
+
+	r = newWithRule(`postgresql://[^:/]+:([^@]+)@`, 2)
+	assert.Equal(t,
+		"psql postgresql://app:[REDACTED]@db:5432/appdb",
+		r.redact("psql postgresql://app:EAzndiaZ@db:5432/appdb"),
+		"keep is skipped on a secret the built-in rules already masked")
 }
