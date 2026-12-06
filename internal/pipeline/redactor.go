@@ -19,7 +19,6 @@ package pipeline
 import (
 	"fmt"
 	"regexp"
-	"sort"
 	"strings"
 
 	"github.com/docker/portcullis"
@@ -90,59 +89,45 @@ func (r *redactor) redactValue(v any) any {
 	return v
 }
 
-// userSpan is the part of a string a user rule masks, from start to end, after keeping the first keep bytes.
-type userSpan struct {
-	start, end, keep int
-}
-
-// redact applies the user rules, then the built-in ones on the text the user rules left alone,
-// so a user rule always wins on the span it matched.
+// redact applies the built-in rules to the whole string, then the user rules to the result,
+// so a user rule never takes away the context a built-in rule needs.
 func (r *redactor) redact(s string) string {
 	if s == "" {
 		return s
 	}
-	spans := r.userSpans(s)
-	if len(spans) == 0 {
-		return r.redactBuiltin(s)
+	s = r.redactBuiltin(s)
+	for _, rule := range r.rules {
+		s = rule.apply(s, r.mask)
 	}
-	sort.Slice(spans, func(i, j int) bool { return spans[i].start < spans[j].start })
+	return s
+}
+
+// apply masks the first capture group of every match, or the whole match when the pattern has no group.
+// keep is skipped on a secret that already holds the mask.
+func (rule redactionRule) apply(s, mask string) string {
+	idx := rule.re.FindAllStringSubmatchIndex(s, -1)
+	if len(idx) == 0 {
+		return s
+	}
 	var b strings.Builder
 	cursor := 0
-	for _, sp := range spans {
-		_, _ = b.WriteString(r.redactBuiltin(s[cursor:sp.start]))
-		_, _ = b.WriteString(s[sp.start : sp.start+sp.keep])
-		_, _ = b.WriteString(r.mask)
-		cursor = sp.end
+	for _, m := range idx {
+		start, end := m[0], m[1]
+		if len(m) >= 4 && m[2] >= 0 {
+			start, end = m[2], m[3]
+		}
+		if end <= start {
+			continue
+		}
+		if !strings.Contains(s[start:end], mask) {
+			start += keepPrefixLen(s[start:end], rule.keep)
+		}
+		_, _ = b.WriteString(s[cursor:start])
+		_, _ = b.WriteString(mask)
+		cursor = end
 	}
-	_, _ = b.WriteString(r.redactBuiltin(s[cursor:]))
+	_, _ = b.WriteString(s[cursor:])
 	return b.String()
-}
-
-// userSpans finds the secrets of every user rule. A rule that comes first wins over an overlapping later one.
-func (r *redactor) userSpans(s string) []userSpan {
-	var spans []userSpan
-	for _, rule := range r.rules {
-		for _, m := range rule.re.FindAllStringSubmatchIndex(s, -1) {
-			start, end := m[0], m[1]
-			if len(m) >= 4 && m[2] >= 0 {
-				start, end = m[2], m[3]
-			}
-			if end <= start || overlaps(spans, start, end) {
-				continue
-			}
-			spans = append(spans, userSpan{start: start, end: end, keep: keepPrefixLen(s[start:end], rule.keep)})
-		}
-	}
-	return spans
-}
-
-func overlaps(spans []userSpan, start, end int) bool {
-	for _, sp := range spans {
-		if start < sp.end && end > sp.start {
-			return true
-		}
-	}
-	return false
 }
 
 // redactBuiltin masks the built-in matches. portcullis.Redact merges overlapping matches,
