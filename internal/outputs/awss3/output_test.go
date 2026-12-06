@@ -43,6 +43,10 @@ import (
 )
 
 const bucket = "falco-events"
+const (
+	keyChecksumAlgorithm        = "checksum_algorithm"
+	errInvalidChecksumAlgorithm = "checksum_algorithm: must be one of"
+)
 
 func newDriver(t *testing.T, endpoint string, extra map[string]any) output.Driver {
 	t.Helper()
@@ -58,6 +62,7 @@ func newDriver(t *testing.T, endpoint string, extra map[string]any) output.Drive
 }
 
 func TestCreateValidation(t *testing.T) {
+
 	tests := []struct {
 		cfg     map[string]any
 		name    string
@@ -70,11 +75,11 @@ func TestCreateValidation(t *testing.T) {
 		{name: "short bucket", cfg: map[string]any{"bucket": "ab"}, wantErr: "bucket: invalid bucket name"},
 		{name: "double dot bucket", cfg: map[string]any{"bucket": "a..b"}, wantErr: "bucket: invalid bucket name"},
 		{name: "bad acl", cfg: map[string]any{"bucket": bucket, "object_canned_acl": "everyone"}, wantErr: "object_canned_acl: must be one of"},
-		{name: "checksum none", cfg: map[string]any{"bucket": bucket, "checksum_algorithm": "none"}},
-		{name: "checksum sha256", cfg: map[string]any{"bucket": bucket, "checksum_algorithm": "sha256"}},
-		{name: "checksum upper case", cfg: map[string]any{"bucket": bucket, "checksum_algorithm": "SHA256"}, wantErr: "checksum_algorithm: must be one of"},
-		{name: "checksum the SDK cannot compute", cfg: map[string]any{"bucket": bucket, "checksum_algorithm": "md5"}, wantErr: "checksum_algorithm: must be one of"},
-		{name: "bad checksum", cfg: map[string]any{"bucket": bucket, "checksum_algorithm": "invalid"}, wantErr: "checksum_algorithm: must be one of"},
+		{name: "checksum none", cfg: map[string]any{"bucket": bucket, keyChecksumAlgorithm: checksumNone}},
+		{name: "checksum sha256", cfg: map[string]any{"bucket": bucket, keyChecksumAlgorithm: "sha256"}},
+		{name: "checksum upper case", cfg: map[string]any{"bucket": bucket, keyChecksumAlgorithm: "SHA256"}, wantErr: errInvalidChecksumAlgorithm},
+		{name: "checksum the SDK cannot compute", cfg: map[string]any{"bucket": bucket, keyChecksumAlgorithm: "md5"}, wantErr: errInvalidChecksumAlgorithm},
+		{name: "bad checksum", cfg: map[string]any{"bucket": bucket, keyChecksumAlgorithm: "invalid"}, wantErr: errInvalidChecksumAlgorithm},
 		{name: "unknown key", cfg: map[string]any{"bucket": bucket, "bukket": "x"}, wantErr: "unknown keys: bukket"},
 		{name: "minimum_priority only under runtime", cfg: map[string]any{"bucket": bucket, "minimum_priority": "error"}, wantErr: "unknown keys"},
 		{name: "shared aws validation", cfg: map[string]any{"bucket": bucket, "access_key_id": "a"}, wantErr: "secret_access_key: is required"},
@@ -289,7 +294,7 @@ func errorsIsMisconfigured(err error) bool {
 func TestChecksumAlgorithmNone(t *testing.T) {
 	awstest.Isolate(t)
 	rec, server := testutil.NewRecorder(t, http.StatusOK, "")
-	d := newDriver(t, server.URL, map[string]any{"checksum_algorithm": "none"})
+	d := newDriver(t, server.URL, map[string]any{keyChecksumAlgorithm: checksumNone})
 
 	evt := testutil.CreateValidEvent()
 	require.NoError(t, d.Send(context.Background(), evt))
@@ -324,7 +329,7 @@ func TestChecksumTrailerOverTLS(t *testing.T) {
 		trailer string
 	}{
 		{name: "default", trailer: "x-amz-checksum-crc32"},
-		{name: "none", extra: map[string]any{"checksum_algorithm": "none"}},
+		{name: "none", extra: map[string]any{keyChecksumAlgorithm: checksumNone}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			awstest.Isolate(t)
