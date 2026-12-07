@@ -119,6 +119,17 @@ func TestBuildPayloadK8sFields(t *testing.T) {
 	assert.Equal(t, "nginx-abc", line.OutputFields["k8s.pod.name"])
 }
 
+// Falco writes a field it cannot resolve as null; that makes no label rather than "<nil>".
+func TestBuildPayloadNullFieldsMakeNoLabel(t *testing.T) {
+	evt := testutil.CreateValidEvent()
+	evt.OutputFields["k8s.ns.name"] = nil
+	evt.OutputFields["container.name"] = nil
+
+	labels := buildPayload(formatJSON, mustLabelFields(t, "container.name"), evt).Streams[0].Stream
+	assert.NotContains(t, labels, "k8s_ns_name")
+	assert.NotContains(t, labels, "container_name")
+}
+
 func TestBuildPayloadEmptyHostname(t *testing.T) {
 	evt := testutil.CreateValidEvent()
 	evt.Hostname = ""
