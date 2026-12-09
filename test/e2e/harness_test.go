@@ -196,7 +196,13 @@ func startSidekickFailsWith(t *testing.T, core launchOptions, outputs string) st
 func launchSidekick(t *testing.T, opts launchOptions, outputs string) *sidekick {
 	t.Helper()
 	dir := t.TempDir()
-	port, managementPort := freePort(t), freePort(t)
+	// Hold both listeners so the kernel assigns two distinct ports.
+	ingestion := listenOnFreePort(t)
+	defer func() { _ = ingestion.Close() }()
+	management := listenOnFreePort(t)
+	defer func() { _ = management.Close() }()
+	port := ingestion.Addr().(*net.TCPAddr).Port
+	managementPort := management.Addr().(*net.TCPAddr).Port
 	// No shutdown delay: tests time the shutdown itself; the drain has its own test.
 	core := fmt.Sprintf(`listen_address: "127.0.0.1"
 listen_port: %d
@@ -233,6 +239,8 @@ runtime_defaults:
 	s.cmd = exec.CommandContext(context.Background(), binary, "-c", corePath, "-o", outputsPath)
 	s.cmd.Env = append(os.Environ(), opts.env...)
 	s.cmd.Stdout, s.cmd.Stderr = s.logs, s.logs
+	require.NoError(t, ingestion.Close())
+	require.NoError(t, management.Close())
 	require.NoError(t, s.cmd.Start())
 	go func() {
 		s.waitErr = s.cmd.Wait()
@@ -377,11 +385,17 @@ func httpDo(method, url string, body []byte) (*http.Response, error) {
 
 func freePort(t *testing.T) int {
 	t.Helper()
+	l := listenOnFreePort(t)
+	defer func() { _ = l.Close() }()
+	return l.Addr().(*net.TCPAddr).Port
+}
+
+func listenOnFreePort(t *testing.T) net.Listener {
+	t.Helper()
 	var lc net.ListenConfig
 	l, err := lc.Listen(context.Background(), "tcp", "127.0.0.1:0")
 	require.NoError(t, err)
-	defer func() { _ = l.Close() }()
-	return l.Addr().(*net.TCPAddr).Port
+	return l
 }
 
 func indent(s string) string {
