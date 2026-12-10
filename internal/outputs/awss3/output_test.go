@@ -62,7 +62,6 @@ func newDriver(t *testing.T, endpoint string, extra map[string]any) output.Drive
 }
 
 func TestCreateValidation(t *testing.T) {
-
 	tests := []struct {
 		cfg     map[string]any
 		name    string
