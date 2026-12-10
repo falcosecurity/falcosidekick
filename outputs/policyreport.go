@@ -5,7 +5,10 @@ package outputs
 import (
 	"context"
 	"fmt"
+	"hash/fnv"
 	"os"
+	"sync"
+	"time"
 
 	"github.com/DataDog/datadog-go/v5/statsd"
 	"go.opentelemetry.io/otel/attribute"
@@ -15,6 +18,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
+	"k8s.io/client-go/util/retry"
 	wgpolicy "sigs.k8s.io/wg-policy-prototypes/policy-report/pkg/api/wgpolicyk8s.io/v1alpha2"
 	crd "sigs.k8s.io/wg-policy-prototypes/policy-report/pkg/generated/v1alpha2/clientset/versioned"
 
@@ -33,6 +37,7 @@ const (
 	policyReportName        string = "falco-policy-report"
 	policyReportSource      string = "Falco"
 
+	getStr    string = "Get"
 	updateStr string = "Update"
 	createStr string = "Create"
 
@@ -193,9 +198,56 @@ func newResult(falcopayload types.FalcoPayload) *wgpolicy.PolicyReportResult {
 	}
 }
 
-func (c *Client) createOrUpdatePolicyReport(result *wgpolicy.PolicyReportResult, namespace string) error {
-	action := updateStr
+// reportLocks serializes the writes to each report within this process. Every event is written by
+// its own goroutine, as a read-modify-write of the whole report, so a burst of events for the same
+// report used to read the same resourceVersion and all but one write failed with a Conflict (#1179).
+// The lock for a report is picked by a hash of "<namespace>/<name>" from a fixed set, so the locks
+// don't grow with the number of namespaces; two reports sharing a lock only wait for each other.
+const reportLockCount = 64
 
+var reportLocks [reportLockCount]sync.Mutex
+
+func reportLock(key string) *sync.Mutex {
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(key))
+	return &reportLocks[h.Sum32()%reportLockCount]
+}
+
+// reportWriteTimeout bounds a report write, retries included, so that a stalled API server or a
+// half-open connection can hold the report's lock - and so hold up the reports that share it - only
+// that long.
+var reportWriteTimeout = 10 * time.Second
+
+func lockReport(key string) (unlock func()) {
+	mu := reportLock(key)
+	mu.Lock()
+	return mu.Unlock
+}
+
+// isRetriableReportWrite reports whether a write lost a race with another writer (another
+// falcosidekick replica, or anything else updating the report): it changed the report after we
+// read it (Conflict), created it after we found none (AlreadyExists), or deleted it after we read it
+// (NotFound, from the update). Either way, read it again and reapply the result.
+func isRetriableReportWrite(err error) bool {
+	return errorsv1.IsConflict(err) || errorsv1.IsAlreadyExists(err) || errorsv1.IsNotFound(err)
+}
+
+// retryReportWrite runs write until it succeeds, retrying it while isRetriableReportWrite. On its
+// own, retry.OnError returns nil when write fails with a context error (it takes one for its backoff
+// being interrupted), so a write that timed out would count as written; this returns that error.
+func retryReportWrite(write func() error) error {
+	var writeErr error
+	err := retry.OnError(retry.DefaultRetry, isRetriableReportWrite, func() error {
+		writeErr = write()
+		return writeErr
+	})
+	if err == nil {
+		return writeErr
+	}
+	return err
+}
+
+func (c *Client) createOrUpdatePolicyReport(result *wgpolicy.PolicyReportResult, namespace string) error {
 	_, err := c.KubernetesClient.CoreV1().Namespaces().Get(context.Background(), namespace, metav1.GetOptions{})
 	if err != nil {
 		if errorsv1.IsNotFound(err) {
@@ -205,111 +257,81 @@ func (c *Client) createOrUpdatePolicyReport(result *wgpolicy.PolicyReportResult,
 		}
 	}
 
-	policyr, err := c.Crdclient.Wgpolicyk8sV1alpha2().PolicyReports(namespace).Get(context.Background(), policyReportName, metav1.GetOptions{})
+	defer lockReport(namespace + "/" + policyReportName)()
+	ctx, cancel := context.WithTimeout(context.Background(), reportWriteTimeout)
+	defer cancel()
+
+	var action string
+	err = retryReportWrite(func() error {
+		action = getStr
+		policyr, err := c.Crdclient.Wgpolicyk8sV1alpha2().PolicyReports(namespace).Get(ctx, policyReportName, metav1.GetOptions{})
+		if err != nil && !errorsv1.IsNotFound(err) {
+			return err
+		}
+		action = updateStr
+		if errorsv1.IsNotFound(err) || policyr == nil || policyr.Name == "" {
+			policyr = newPolicyReport()
+			action = createStr
+		}
+
+		policyr.Results = append(policyr.Results, *result)
+		if len(policyr.Results) > c.Config.PolicyReport.MaxEvents {
+			policyr.Results = policyr.Results[1:]
+		}
+		policyr.Summary = getSummary(policyr.Results)
+
+		if action == createStr {
+			_, err = c.Crdclient.Wgpolicyk8sV1alpha2().PolicyReports(namespace).Create(ctx, policyr, metav1.CreateOptions{})
+		} else {
+			_, err = c.Crdclient.Wgpolicyk8sV1alpha2().PolicyReports(namespace).Update(ctx, policyr, metav1.UpdateOptions{})
+		}
+		return err
+	})
 	if err != nil {
-		if !errorsv1.IsNotFound(err) {
-			return err
-		}
+		utils.Log(utils.ErrorLvl, c.OutputType, fmt.Sprintf("Can't %v the Policy Report %v in namespace %v: %v", action, policyReportName, namespace, err))
+		return err
 	}
-	if policyr.Name == "" {
-		policyr = newPolicyReport()
-		action = createStr
-	}
-
-	policyr.Results = append(policyr.Results, *result)
-
-	if len(policyr.Results) > c.Config.PolicyReport.MaxEvents {
-		policyr.Results = policyr.Results[1:]
-	}
-
-	policyr.Summary = getSummary(policyr.Results)
-
-	if action == createStr {
-		_, err := c.Crdclient.Wgpolicyk8sV1alpha2().PolicyReports(namespace).Create(context.Background(), policyr, metav1.CreateOptions{})
-		if err != nil {
-			if errorsv1.IsAlreadyExists(err) {
-				action = updateStr
-				policyr, err = c.Crdclient.Wgpolicyk8sV1alpha2().PolicyReports(namespace).Get(context.Background(), policyReportName, metav1.GetOptions{})
-				if err != nil {
-					utils.Log(utils.ErrorLvl, c.OutputType, fmt.Sprintf("Error with with the Policy Report %v in namespace %v: %v", policyReportName, namespace, err))
-					return err
-				}
-				_, err := c.Crdclient.Wgpolicyk8sV1alpha2().PolicyReports(namespace).Update(context.Background(), policyr, metav1.UpdateOptions{})
-				if err != nil {
-					utils.Log(utils.ErrorLvl, c.OutputType, fmt.Sprintf("Can't %v the Policy Report %v in namespace %v: %v", action, policyReportName, namespace, err))
-					return err
-				}
-			} else {
-				utils.Log(utils.ErrorLvl, c.OutputType, fmt.Sprintf("Can't %v the Policy Report %v in namespace %v: %v", action, policyReportName, namespace, err))
-				return err
-			}
-		}
-		utils.Log(utils.InfoLvl, c.OutputType, fmt.Sprintf("%v the Policy Report %v in namespace %v", action, policyReportName, namespace))
-		return nil
-	} else {
-		_, err := c.Crdclient.Wgpolicyk8sV1alpha2().PolicyReports(namespace).Update(context.Background(), policyr, metav1.UpdateOptions{})
-		if err != nil {
-			utils.Log(utils.ErrorLvl, c.OutputType, fmt.Sprintf("Can't %v the Policy Report %v in namespace %v: %v", action, policyReportName, namespace, err))
-			return err
-		}
-		utils.Log(utils.InfoLvl, c.OutputType, fmt.Sprintf("%v the Policy Report %v in namespace %v", action, policyReportName, namespace))
-		return nil
-	}
+	utils.Log(utils.InfoLvl, c.OutputType, fmt.Sprintf("%v the Policy Report %v in namespace %v", action, policyReportName, namespace))
+	return nil
 }
 
 func (c *Client) createOrUpdateClusterPolicyReport(result *wgpolicy.PolicyReportResult) error {
-	action := updateStr
+	defer lockReport("/" + clusterPolicyReportName)()
+	ctx, cancel := context.WithTimeout(context.Background(), reportWriteTimeout)
+	defer cancel()
 
-	cpolicyr, err := c.Crdclient.Wgpolicyk8sV1alpha2().ClusterPolicyReports().Get(context.Background(), clusterPolicyReportName, metav1.GetOptions{})
+	var action string
+	err := retryReportWrite(func() error {
+		action = getStr
+		cpolicyr, err := c.Crdclient.Wgpolicyk8sV1alpha2().ClusterPolicyReports().Get(ctx, clusterPolicyReportName, metav1.GetOptions{})
+		if err != nil && !errorsv1.IsNotFound(err) {
+			return err
+		}
+		action = updateStr
+		if errorsv1.IsNotFound(err) || cpolicyr == nil || cpolicyr.Name == "" {
+			cpolicyr = newClusterPolicyReport()
+			action = createStr
+		}
+
+		cpolicyr.Results = append(cpolicyr.Results, *result)
+		if len(cpolicyr.Results) > c.Config.PolicyReport.MaxEvents {
+			cpolicyr.Results = cpolicyr.Results[1:]
+		}
+		cpolicyr.Summary = getSummary(cpolicyr.Results)
+
+		if action == createStr {
+			_, err = c.Crdclient.Wgpolicyk8sV1alpha2().ClusterPolicyReports().Create(ctx, cpolicyr, metav1.CreateOptions{})
+		} else {
+			_, err = c.Crdclient.Wgpolicyk8sV1alpha2().ClusterPolicyReports().Update(ctx, cpolicyr, metav1.UpdateOptions{})
+		}
+		return err
+	})
 	if err != nil {
-		if !errorsv1.IsNotFound(err) {
-			return err
-		}
+		utils.Log(utils.ErrorLvl, c.OutputType, fmt.Sprintf("Can't %v the Cluster Policy Report %v: %v", action, clusterPolicyReportName, err))
+		return err
 	}
-	if cpolicyr.Name == "" {
-		cpolicyr = newClusterPolicyReport()
-		action = createStr
-	}
-
-	cpolicyr.Results = append(cpolicyr.Results, *result)
-
-	if len(cpolicyr.Results) > c.Config.PolicyReport.MaxEvents {
-		cpolicyr.Results = cpolicyr.Results[1:]
-	}
-
-	cpolicyr.Summary = getSummary(cpolicyr.Results)
-
-	if action == createStr {
-		_, err := c.Crdclient.Wgpolicyk8sV1alpha2().ClusterPolicyReports().Create(context.Background(), cpolicyr, metav1.CreateOptions{})
-		if err != nil {
-			if errorsv1.IsAlreadyExists(err) {
-				action = updateStr
-				cpolicyr, err = c.Crdclient.Wgpolicyk8sV1alpha2().ClusterPolicyReports().Get(context.Background(), policyReportName, metav1.GetOptions{})
-				if err != nil {
-					utils.Log(utils.ErrorLvl, c.OutputType, fmt.Sprintf("Error with with the Cluster Policy Report %v: %v", policyReportName, err))
-					return err
-				}
-				_, err := c.Crdclient.Wgpolicyk8sV1alpha2().ClusterPolicyReports().Update(context.Background(), cpolicyr, metav1.UpdateOptions{})
-				if err != nil {
-					utils.Log(utils.ErrorLvl, c.OutputType, fmt.Sprintf("Can't %v the Cluster Policy Report %v: %v", action, policyReportName, err))
-					return err
-				}
-			} else {
-				utils.Log(utils.ErrorLvl, c.OutputType, fmt.Sprintf("Can't %v the Cluster Policy Report %v: %v", action, clusterPolicyReportName, err))
-				return err
-			}
-		}
-		utils.Log(utils.InfoLvl, c.OutputType, fmt.Sprintf("%v Cluster the Policy Report %v", action, policyReportName))
-		return nil
-	} else {
-		_, err := c.Crdclient.Wgpolicyk8sV1alpha2().ClusterPolicyReports().Update(context.Background(), cpolicyr, metav1.UpdateOptions{})
-		if err != nil {
-			utils.Log(utils.ErrorLvl, c.OutputType, fmt.Sprintf("Can't %v the Cluster Policy Report %v: %v", action, clusterPolicyReportName, err))
-			return err
-		}
-		utils.Log(utils.InfoLvl, c.OutputType, fmt.Sprintf("%v the ClusterPolicy Report %v", action, policyReportName))
-		return nil
-	}
+	utils.Log(utils.InfoLvl, c.OutputType, fmt.Sprintf("%v the Cluster Policy Report %v", action, clusterPolicyReportName))
+	return nil
 }
 
 func getSummary(results []wgpolicy.PolicyReportResult) wgpolicy.PolicyReportSummary {
