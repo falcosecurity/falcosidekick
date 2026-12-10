@@ -5,8 +5,10 @@ package outputs
 import (
 	"context"
 	"fmt"
+	"hash/fnv"
 	"os"
 	"sync"
+	"time"
 
 	"github.com/DataDog/datadog-go/v5/statsd"
 	"go.opentelemetry.io/otel/attribute"
@@ -35,6 +37,7 @@ const (
 	policyReportName        string = "falco-policy-report"
 	policyReportSource      string = "Falco"
 
+	getStr    string = "Get"
 	updateStr string = "Update"
 	createStr string = "Create"
 
@@ -198,11 +201,25 @@ func newResult(falcopayload types.FalcoPayload) *wgpolicy.PolicyReportResult {
 // reportLocks serializes the writes to each report within this process. Every event is written by
 // its own goroutine, as a read-modify-write of the whole report, so a burst of events for the same
 // report used to read the same resourceVersion and all but one write failed with a Conflict (#1179).
-var reportLocks sync.Map // "<namespace>/<name>" -> *sync.Mutex
+// The lock for a report is picked by a hash of "<namespace>/<name>" from a fixed set, so the locks
+// don't grow with the number of namespaces; two reports sharing a lock only wait for each other.
+const reportLockCount = 64
+
+var reportLocks [reportLockCount]sync.Mutex
+
+func reportLock(key string) *sync.Mutex {
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(key))
+	return &reportLocks[h.Sum32()%reportLockCount]
+}
+
+// reportWriteTimeout bounds a report write, retries included, so that a stalled API server or a
+// half-open connection can hold the report's lock - and so hold up the reports that share it - only
+// that long.
+var reportWriteTimeout = 10 * time.Second
 
 func lockReport(key string) (unlock func()) {
-	m, _ := reportLocks.LoadOrStore(key, &sync.Mutex{})
-	mu := m.(*sync.Mutex)
+	mu := reportLock(key)
 	mu.Lock()
 	return mu.Unlock
 }
@@ -213,6 +230,21 @@ func lockReport(key string) (unlock func()) {
 // and reapply the result.
 func isRetriableReportWrite(err error) bool {
 	return errorsv1.IsConflict(err) || errorsv1.IsAlreadyExists(err)
+}
+
+// retryReportWrite runs write until it succeeds, retrying it while isRetriableReportWrite. On its
+// own, retry.OnError returns nil when write fails with a context error (it takes one for its backoff
+// being interrupted), so a write that timed out would count as written; this returns that error.
+func retryReportWrite(write func() error) error {
+	var writeErr error
+	err := retry.OnError(retry.DefaultRetry, isRetriableReportWrite, func() error {
+		writeErr = write()
+		return writeErr
+	})
+	if err == nil {
+		return writeErr
+	}
+	return err
 }
 
 func (c *Client) createOrUpdatePolicyReport(result *wgpolicy.PolicyReportResult, namespace string) error {
@@ -226,10 +258,13 @@ func (c *Client) createOrUpdatePolicyReport(result *wgpolicy.PolicyReportResult,
 	}
 
 	defer lockReport(namespace + "/" + policyReportName)()
+	ctx, cancel := context.WithTimeout(context.Background(), reportWriteTimeout)
+	defer cancel()
 
-	action := updateStr
-	err = retry.OnError(retry.DefaultRetry, isRetriableReportWrite, func() error {
-		policyr, err := c.Crdclient.Wgpolicyk8sV1alpha2().PolicyReports(namespace).Get(context.Background(), policyReportName, metav1.GetOptions{})
+	var action string
+	err = retryReportWrite(func() error {
+		action = getStr
+		policyr, err := c.Crdclient.Wgpolicyk8sV1alpha2().PolicyReports(namespace).Get(ctx, policyReportName, metav1.GetOptions{})
 		if err != nil && !errorsv1.IsNotFound(err) {
 			return err
 		}
@@ -246,9 +281,9 @@ func (c *Client) createOrUpdatePolicyReport(result *wgpolicy.PolicyReportResult,
 		policyr.Summary = getSummary(policyr.Results)
 
 		if action == createStr {
-			_, err = c.Crdclient.Wgpolicyk8sV1alpha2().PolicyReports(namespace).Create(context.Background(), policyr, metav1.CreateOptions{})
+			_, err = c.Crdclient.Wgpolicyk8sV1alpha2().PolicyReports(namespace).Create(ctx, policyr, metav1.CreateOptions{})
 		} else {
-			_, err = c.Crdclient.Wgpolicyk8sV1alpha2().PolicyReports(namespace).Update(context.Background(), policyr, metav1.UpdateOptions{})
+			_, err = c.Crdclient.Wgpolicyk8sV1alpha2().PolicyReports(namespace).Update(ctx, policyr, metav1.UpdateOptions{})
 		}
 		return err
 	})
@@ -262,10 +297,13 @@ func (c *Client) createOrUpdatePolicyReport(result *wgpolicy.PolicyReportResult,
 
 func (c *Client) createOrUpdateClusterPolicyReport(result *wgpolicy.PolicyReportResult) error {
 	defer lockReport("/" + clusterPolicyReportName)()
+	ctx, cancel := context.WithTimeout(context.Background(), reportWriteTimeout)
+	defer cancel()
 
-	action := updateStr
-	err := retry.OnError(retry.DefaultRetry, isRetriableReportWrite, func() error {
-		cpolicyr, err := c.Crdclient.Wgpolicyk8sV1alpha2().ClusterPolicyReports().Get(context.Background(), clusterPolicyReportName, metav1.GetOptions{})
+	var action string
+	err := retryReportWrite(func() error {
+		action = getStr
+		cpolicyr, err := c.Crdclient.Wgpolicyk8sV1alpha2().ClusterPolicyReports().Get(ctx, clusterPolicyReportName, metav1.GetOptions{})
 		if err != nil && !errorsv1.IsNotFound(err) {
 			return err
 		}
@@ -282,9 +320,9 @@ func (c *Client) createOrUpdateClusterPolicyReport(result *wgpolicy.PolicyReport
 		cpolicyr.Summary = getSummary(cpolicyr.Results)
 
 		if action == createStr {
-			_, err = c.Crdclient.Wgpolicyk8sV1alpha2().ClusterPolicyReports().Create(context.Background(), cpolicyr, metav1.CreateOptions{})
+			_, err = c.Crdclient.Wgpolicyk8sV1alpha2().ClusterPolicyReports().Create(ctx, cpolicyr, metav1.CreateOptions{})
 		} else {
-			_, err = c.Crdclient.Wgpolicyk8sV1alpha2().ClusterPolicyReports().Update(context.Background(), cpolicyr, metav1.UpdateOptions{})
+			_, err = c.Crdclient.Wgpolicyk8sV1alpha2().ClusterPolicyReports().Update(ctx, cpolicyr, metav1.UpdateOptions{})
 		}
 		return err
 	})

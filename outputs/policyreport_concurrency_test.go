@@ -38,6 +38,10 @@ type reportStore struct {
 	// otherWriter, when set, runs just before the next update is applied, as another writer would
 	// (another falcosidekick replica): it changes the stored report, so that update conflicts.
 	otherWriter func(stored runtime.Object)
+	// otherCreator, when set, runs just before the next create is applied, as another writer would
+	// (another falcosidekick replica): the report it returns is stored first, so that create fails
+	// with AlreadyExists.
+	otherCreator func() runtime.Object
 }
 
 func newReportStore() *reportStore {
@@ -71,6 +75,13 @@ func (s *reportStore) reactor(action k8stesting.Action) (bool, runtime.Object, e
 		obj := a.GetObject().DeepCopyObject()
 		m := obj.(metav1.Object)
 		key := storeKey(a.GetNamespace(), m.GetName())
+		if s.otherCreator != nil {
+			other := s.otherCreator()
+			s.otherCreator = nil
+			s.version++
+			other.(metav1.Object).SetResourceVersion(strconv.Itoa(s.version))
+			s.objects[key] = other
+		}
 		if _, ok := s.objects[key]; ok {
 			return true, nil, errorsv1.NewAlreadyExists(gr, m.GetName())
 		}
@@ -340,4 +351,140 @@ func TestClusterPolicyReportRetriesAfterAnotherWriter(t *testing.T) {
 	require.NoError(t, c.createOrUpdateClusterPolicyReport(&wgpolicy.PolicyReportResult{Rule: "ours"}))
 	stored := store.objects[storeKey("", clusterPolicyReportName)].(*wgpolicy.ClusterPolicyReport)
 	require.Equal(t, []string{"rule-00", "other-writer", "ours"}, rulesOf(stored.Results))
+}
+
+// Another replica creates the report between our read (no report yet) and our create. Our create
+// fails with AlreadyExists; the write must be retried as an update of the replica's report, and keep
+// both results.
+func TestPolicyReportRetriesAfterAnotherReplicaCreates(t *testing.T) {
+	store := newReportStore()
+	c := newConcurrencyTestClient(t, store, "app")
+
+	store.otherCreator = func() runtime.Object {
+		report := newPolicyReport()
+		report.Namespace = "app"
+		report.Results = []wgpolicy.PolicyReportResult{{Rule: "other-replica"}}
+		return report
+	}
+	ours := &wgpolicy.PolicyReportResult{Rule: "ours", Subjects: []corev1.ObjectReference{{Namespace: "app"}}}
+
+	require.NoError(t, c.createOrUpdatePolicyReport(ours, "app"))
+	stored := store.objects[storeKey("app", policyReportName)].(*wgpolicy.PolicyReport)
+	require.Equal(t, []string{"other-replica", "ours"}, rulesOf(stored.Results))
+}
+
+// The same for the ClusterPolicyReport.
+func TestClusterPolicyReportRetriesAfterAnotherReplicaCreates(t *testing.T) {
+	store := newReportStore()
+	c := newConcurrencyTestClient(t, store)
+
+	store.otherCreator = func() runtime.Object {
+		report := newClusterPolicyReport()
+		report.Results = []wgpolicy.PolicyReportResult{{Rule: "other-replica"}}
+		return report
+	}
+
+	require.NoError(t, c.createOrUpdateClusterPolicyReport(&wgpolicy.PolicyReportResult{Rule: "ours"}))
+	stored := store.objects[storeKey("", clusterPolicyReportName)].(*wgpolicy.ClusterPolicyReport)
+	require.Equal(t, []string{"other-replica", "ours"}, rulesOf(stored.Results))
+}
+
+// The writes to each report are serialized by a lock chosen from a fixed set, so the locks don't
+// grow with the number of namespaces that ever had an event, and spread over that whole set, so that
+// few reports have to wait for each other.
+func TestReportLocksAreBounded(t *testing.T) {
+	locks := map[*sync.Mutex]bool{}
+	for i := 0; i < 10000; i++ {
+		key := fmt.Sprintf("ns-%d/%s", i, policyReportName)
+		require.Same(t, reportLock(key), reportLock(key), "the same report must always get the same lock")
+		locks[reportLock(key)] = true
+	}
+	require.Len(t, locks, reportLockCount)
+}
+
+// hangingUpdates makes every PolicyReport and ClusterPolicyReport Update hang until its context is done, as a stalled API
+// server or a half-open connection would.
+type hangingUpdates struct{ crd.Interface }
+
+func (c hangingUpdates) Wgpolicyk8sV1alpha2() crdtyped.Wgpolicyk8sV1alpha2Interface {
+	return hangingGroup{c.Interface.Wgpolicyk8sV1alpha2()}
+}
+
+type hangingGroup struct {
+	crdtyped.Wgpolicyk8sV1alpha2Interface
+}
+
+func (g hangingGroup) PolicyReports(namespace string) crdtyped.PolicyReportInterface {
+	return hangingPolicyReports{g.Wgpolicyk8sV1alpha2Interface.PolicyReports(namespace)}
+}
+
+func (g hangingGroup) ClusterPolicyReports() crdtyped.ClusterPolicyReportInterface {
+	return hangingClusterPolicyReports{g.Wgpolicyk8sV1alpha2Interface.ClusterPolicyReports()}
+}
+
+type hangingPolicyReports struct{ crdtyped.PolicyReportInterface }
+
+func (r hangingPolicyReports) Update(ctx context.Context, _ *wgpolicy.PolicyReport, _ metav1.UpdateOptions) (*wgpolicy.PolicyReport, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+// A write that hangs holds its report's lock, so it must give up after reportWriteTimeout: it fails,
+// and the writes waiting for the lock go ahead.
+func TestPolicyReportWriteGivesUpOnAHungAPIServer(t *testing.T) {
+	timeout := reportWriteTimeout
+	reportWriteTimeout = 100 * time.Millisecond
+	t.Cleanup(func() { reportWriteTimeout = timeout })
+
+	store := newReportStore()
+	c := newConcurrencyTestClient(t, store, "app")
+	require.NoError(t, c.createOrUpdatePolicyReport(burstOfResults(1, "app")[0], "app"))
+	c.Crdclient = hangingUpdates{c.Crdclient}
+
+	done := make(chan []error)
+	go func() {
+		done <- writeConcurrently(burstOfResults(2, "app"), func(r *wgpolicy.PolicyReportResult) error {
+			return c.createOrUpdatePolicyReport(r, "app")
+		})
+	}()
+	select {
+	case errs := <-done:
+		for _, err := range errs {
+			require.ErrorIs(t, err, context.DeadlineExceeded)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the writes are still waiting on a hung Update")
+	}
+}
+
+type hangingClusterPolicyReports struct {
+	crdtyped.ClusterPolicyReportInterface
+}
+
+func (r hangingClusterPolicyReports) Update(ctx context.Context, _ *wgpolicy.ClusterPolicyReport, _ metav1.UpdateOptions) (*wgpolicy.ClusterPolicyReport, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+// The same for the ClusterPolicyReport.
+func TestClusterPolicyReportWriteGivesUpOnAHungAPIServer(t *testing.T) {
+	timeout := reportWriteTimeout
+	reportWriteTimeout = 100 * time.Millisecond
+	t.Cleanup(func() { reportWriteTimeout = timeout })
+
+	store := newReportStore()
+	c := newConcurrencyTestClient(t, store)
+	require.NoError(t, c.createOrUpdateClusterPolicyReport(burstOfResults(1, "")[0]))
+	c.Crdclient = hangingUpdates{c.Crdclient}
+
+	done := make(chan []error)
+	go func() { done <- writeConcurrently(burstOfResults(2, ""), c.createOrUpdateClusterPolicyReport) }()
+	select {
+	case errs := <-done:
+		for _, err := range errs {
+			require.ErrorIs(t, err, context.DeadlineExceeded)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the writes are still waiting on a hung Update")
+	}
 }
