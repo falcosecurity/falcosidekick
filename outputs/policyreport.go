@@ -226,10 +226,10 @@ func lockReport(key string) (unlock func()) {
 
 // isRetriableReportWrite reports whether a write lost a race with another writer (another
 // falcosidekick replica, or anything else updating the report): it changed the report after we
-// read it (Conflict), or created it after we found none (AlreadyExists). Either way, read it again
-// and reapply the result.
+// read it (Conflict), created it after we found none (AlreadyExists), or deleted it after we read it
+// (NotFound, from the update). Either way, read it again and reapply the result.
 func isRetriableReportWrite(err error) bool {
-	return errorsv1.IsConflict(err) || errorsv1.IsAlreadyExists(err)
+	return errorsv1.IsConflict(err) || errorsv1.IsAlreadyExists(err) || errorsv1.IsNotFound(err)
 }
 
 // retryReportWrite runs write until it succeeds, retrying it while isRetriableReportWrite. On its

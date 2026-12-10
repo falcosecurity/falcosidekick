@@ -42,6 +42,9 @@ type reportStore struct {
 	// (another falcosidekick replica): the report it returns is stored first, so that create fails
 	// with AlreadyExists.
 	otherCreator func() runtime.Object
+	// deleteBeforeUpdate, when set, deletes the stored report just before the next update is
+	// applied, as an admin or a cleanup job might, so that update fails with NotFound.
+	deleteBeforeUpdate bool
 }
 
 func newReportStore() *reportStore {
@@ -96,6 +99,10 @@ func (s *reportStore) reactor(action k8stesting.Action) (bool, runtime.Object, e
 		obj := a.GetObject().DeepCopyObject()
 		m := obj.(metav1.Object)
 		key := storeKey(a.GetNamespace(), m.GetName())
+		if s.deleteBeforeUpdate {
+			s.deleteBeforeUpdate = false
+			delete(s.objects, key)
+		}
 		stored, ok := s.objects[key]
 		if !ok {
 			return true, nil, errorsv1.NewNotFound(gr, m.GetName())
@@ -487,4 +494,32 @@ func TestClusterPolicyReportWriteGivesUpOnAHungAPIServer(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("the writes are still waiting on a hung Update")
 	}
+}
+
+// The report is deleted between our read and our update (by an admin or a cleanup job). The update
+// fails with NotFound; the write must be retried, creating the report again with our result.
+func TestPolicyReportRetriesAfterTheReportIsDeleted(t *testing.T) {
+	store := newReportStore()
+	c := newConcurrencyTestClient(t, store, "app")
+	require.NoError(t, c.createOrUpdatePolicyReport(burstOfResults(1, "app")[0], "app"))
+
+	store.deleteBeforeUpdate = true
+	ours := &wgpolicy.PolicyReportResult{Rule: "ours", Subjects: []corev1.ObjectReference{{Namespace: "app"}}}
+
+	require.NoError(t, c.createOrUpdatePolicyReport(ours, "app"))
+	stored := store.objects[storeKey("app", policyReportName)].(*wgpolicy.PolicyReport)
+	require.Equal(t, []string{"ours"}, rulesOf(stored.Results))
+}
+
+// The same for the ClusterPolicyReport.
+func TestClusterPolicyReportRetriesAfterTheReportIsDeleted(t *testing.T) {
+	store := newReportStore()
+	c := newConcurrencyTestClient(t, store)
+	require.NoError(t, c.createOrUpdateClusterPolicyReport(burstOfResults(1, "")[0]))
+
+	store.deleteBeforeUpdate = true
+
+	require.NoError(t, c.createOrUpdateClusterPolicyReport(&wgpolicy.PolicyReportResult{Rule: "ours"}))
+	stored := store.objects[storeKey("", clusterPolicyReportName)].(*wgpolicy.ClusterPolicyReport)
+	require.Equal(t, []string{"ours"}, rulesOf(stored.Results))
 }
