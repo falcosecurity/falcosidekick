@@ -101,12 +101,13 @@ func extractLabels(labelFields []labelField, evt *event.Event) map[string]string
 		labels[labelHostname] = evt.Hostname
 	}
 
-	if ns, ok := evt.OutputFields[fieldNamespace]; ok {
+	// Falco writes a field it cannot resolve as null, which makes no label.
+	if ns := evt.OutputFields[fieldNamespace]; ns != nil {
 		labels[labelNamespace] = fmt.Sprintf("%v", ns)
 	}
 
 	for _, f := range labelFields {
-		if v, ok := evt.OutputFields[f.field]; ok {
+		if v := evt.OutputFields[f.field]; v != nil {
 			labels[f.label] = fmt.Sprintf("%v", v)
 		}
 	}
