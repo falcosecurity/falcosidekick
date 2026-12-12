@@ -20,7 +20,7 @@ func TestRedisPostDoesNotCountFailuresAsSuccess(t *testing.T) {
 	for _, storageType := range []string{"list", "hashmap"} {
 		t.Run(storageType, func(t *testing.T) {
 			config := &types.Configuration{}
-			config.Redis.Key = "falco"
+			config.Redis.Key = "redis-test-key"
 			config.Redis.StorageType = storageType
 
 			rClient := redis.NewClient(&redis.Options{
@@ -31,7 +31,7 @@ func TestRedisPostDoesNotCountFailuresAsSuccess(t *testing.T) {
 			defer rClient.Close()
 
 			promOutputs := prometheus.NewCounterVec(prometheus.CounterOpts{Name: "redis_test_" + storageType, Help: "test"}, []string{"destination", "status"}) //nolint:goconst // label names of the production outputs CounterVec
-			stats := &types.Statistics{Redis: expvar.NewMap("redis_test_" + storageType)}
+			stats := &types.Statistics{Redis: new(expvar.Map).Init()}
 			client := &Client{
 				OutputType:  "Redis",
 				Config:      config,
