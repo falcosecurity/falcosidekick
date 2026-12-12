@@ -43,7 +43,7 @@ func newYandexTestClient(t *testing.T, name string, otlp recordingCounter) *Clie
 	config := &types.Configuration{}
 	config.Yandex.Region = "ru-central1"
 	config.Yandex.S3.Endpoint = "http://127.0.0.1:1"
-	config.Yandex.S3.Bucket = "falco"
+	config.Yandex.S3.Bucket = "yandex-test-bucket"
 	config.Yandex.DataStreams.Endpoint = "http://127.0.0.1:1"
 	config.Yandex.DataStreams.StreamName = "/ru-central1/folder/db/falco"
 
@@ -58,8 +58,8 @@ func newYandexTestClient(t *testing.T, name string, otlp recordingCounter) *Clie
 		Config:     config,
 		AWSConfig:  &awsCfg,
 		Stats: &types.Statistics{
-			YandexS3:          expvar.NewMap(name + "_s3"),
-			YandexDataStreams: expvar.NewMap(name + "_datastreams"),
+			YandexS3:          new(expvar.Map).Init(),
+			YandexDataStreams: new(expvar.Map).Init(),
 		},
 		PromStats:   &types.PromStatistics{Outputs: prometheus.NewCounterVec(prometheus.CounterOpts{Name: name, Help: "test"}, []string{"destination", "status"})}, //nolint:goconst // label names of the production outputs CounterVec
 		OTLPMetrics: &otlpmetrics.OTLPMetrics{Outputs: otlp},
