@@ -18,9 +18,11 @@ package pipeline
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -242,6 +244,33 @@ func TestEnrichCustomTruncateThresholds(t *testing.T) {
 	val := evt.OutputFields["data"].(string)
 	assert.LessOrEqual(t, len(val), 50)
 	assert.True(t, strings.HasSuffix(val, truncateFieldSuffix))
+}
+
+// Protobuf refuses invalid UTF-8, so a split character fails the OTLP export of the whole batch.
+func TestEnrichTruncatesOnCharacterBoundary(t *testing.T) {
+	const limit = 50
+	e, err := NewEnricher(output.EnricherConfig{TruncateEventThreshold: 200, TruncateFieldThreshold: limit})
+	require.NoError(t, err)
+
+	for _, char := range []string{"a", "é", "語", "😀"} {
+		for offset := range len(char) {
+			t.Run(fmt.Sprintf("%s offset %d", char, offset), func(t *testing.T) {
+				original := strings.Repeat("a", offset) + strings.Repeat(char, 100)
+				evt := newTestEvent()
+				evt.OutputFields["data"] = original
+
+				e.Enrich(evt)
+
+				val := evt.OutputFields["data"].(string)
+				assert.True(t, utf8.ValidString(val), "%q", val)
+				kept, truncated := strings.CutSuffix(val, truncateFieldSuffix)
+				assert.True(t, truncated)
+				assert.True(t, strings.HasPrefix(original, kept))
+				assert.LessOrEqual(t, len(val), limit)
+				assert.Greater(t, len(val), limit-len(char), "cuts no more than one character early")
+			})
+		}
+	}
 }
 
 func TestEnrichTruncateThresholdsFromConfig(t *testing.T) {
