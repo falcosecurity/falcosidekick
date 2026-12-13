@@ -23,6 +23,7 @@ import (
 	"sort"
 	"strings"
 	"text/template"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -116,7 +117,16 @@ func (e *Enricher) truncateIfNeeded(evt *event.Event) {
 			continue
 		}
 		if len(s) > e.cfg.TruncateFieldThreshold {
-			evt.OutputFields[k] = s[:e.cfg.TruncateFieldThreshold-len(truncateFieldSuffix)] + truncateFieldSuffix
+			evt.OutputFields[k] = truncateField(s, e.cfg.TruncateFieldThreshold)
 		}
 	}
+}
+
+// truncateField cuts s to at most maxBytes bytes on a UTF-8 boundary, truncateFieldSuffix included.
+func truncateField(s string, maxBytes int) string {
+	cut := maxBytes - len(truncateFieldSuffix)
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + truncateFieldSuffix
 }
