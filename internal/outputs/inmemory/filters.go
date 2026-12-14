@@ -17,6 +17,7 @@
 package inmemory
 
 import (
+	"slices"
 	"sort"
 	"strings"
 
@@ -65,31 +66,23 @@ func priorityKeys(values []string) []string {
 	return keys
 }
 
+// sortEvents sorts events, given in the order they were stored, by the field. Events equal on the field
+// keep that order, and a descending sort is the exact reverse of the ascending one: a search then orders
+// its events the same way at every call, which its pages rely on.
 func sortEvents(events []*event.Event, sortBy string, desc bool) {
-	sort.Slice(events, func(i, j int) bool {
-		var cmp int
+	sort.SliceStable(events, func(i, j int) bool {
 		switch sortBy {
 		case "rule":
-			cmp = strings.Compare(events[i].Rule, events[j].Rule)
+			return events[i].Rule < events[j].Rule
 		case "priority":
-			pi, pj := events[i].Priority.Order(), events[j].Priority.Order()
-			if pi < pj {
-				cmp = -1
-			} else if pi > pj {
-				cmp = 1
-			}
+			return events[i].Priority.Order() < events[j].Priority.Order()
 		case "source":
-			cmp = strings.Compare(events[i].Source, events[j].Source)
+			return events[i].Source < events[j].Source
 		default: // timestamp
-			if events[i].Time.Before(events[j].Time) {
-				cmp = -1
-			} else if events[i].Time.After(events[j].Time) {
-				cmp = 1
-			}
+			return events[i].Time.Before(events[j].Time)
 		}
-		if desc {
-			return cmp > 0
-		}
-		return cmp < 0
 	})
+	if desc {
+		slices.Reverse(events)
+	}
 }

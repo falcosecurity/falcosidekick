@@ -19,6 +19,9 @@ package inmemory
 import (
 	"context"
 	"fmt"
+	"iter"
+	"maps"
+	"slices"
 	"sync"
 	"time"
 
@@ -197,7 +200,7 @@ func (d *driver) Search(_ context.Context, query *output.SearchQuery) (*output.S
 	d.mu.RLock()
 	defer d.mu.RUnlock()
 
-	candidates := d.findMatchingEvents(&query.Filters, query.Filters.Filter)
+	candidates := d.findMatchingEventsInOrder(&query.Filters, query.Filters.Filter)
 
 	sortEvents(candidates, query.SortBy, query.SortDesc)
 
@@ -351,9 +354,21 @@ func removeFromIndex(idx map[string]map[int]struct{}, key string, pos int) {
 	}
 }
 
+// findMatchingEvents returns the matching events in no particular order.
 func (d *driver) findMatchingEvents(filters *output.Filters, freeText string) []*event.Event {
-	positions := d.findMatchingPositions(filters)
+	return d.eventsAt(maps.Keys(d.findMatchingPositions(filters)), filters, freeText)
+}
 
+// findMatchingEventsInOrder returns the matching events in the order they were stored, oldest first.
+func (d *driver) findMatchingEventsInOrder(filters *output.Filters, freeText string) []*event.Event {
+	positions := slices.Collect(maps.Keys(d.findMatchingPositions(filters)))
+	// The ring starts at tail, so the distance from it is the order of arrival.
+	age := func(pos int) int { return (pos - d.tail + d.capacity) % d.capacity }
+	slices.SortFunc(positions, func(a, b int) int { return age(a) - age(b) })
+	return d.eventsAt(slices.Values(positions), filters, freeText)
+}
+
+func (d *driver) eventsAt(positions iter.Seq[int], filters *output.Filters, freeText string) []*event.Event {
 	var result []*event.Event
 	for pos := range positions {
 		e := d.events[pos]
