@@ -636,7 +636,9 @@ func TestFieldAttribute(t *testing.T) {
 		{value: 7, want: attribute.IntValue(7)},
 		{value: int64(8), want: attribute.Int64Value(8)},
 		{value: json.Number("9"), want: attribute.Int64Value(9)},
-		{value: json.Number("9.5"), want: attribute.StringValue("9.5")},
+		{value: json.Number("9.5"), want: attribute.Float64Value(9.5)},
+		{value: json.Number("1e999"), want: attribute.StringValue("1e999")},
+		{value: json.Number("18446744073709551615"), want: attribute.StringValue("18446744073709551615")},
 		{value: nil, want: attribute.StringValue("")},
 		{value: []any{"a", 1}, want: attribute.StringValue("[a 1]")},
 	}

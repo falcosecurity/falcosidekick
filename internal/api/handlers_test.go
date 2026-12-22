@@ -21,6 +21,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -78,6 +79,45 @@ func TestHandlePostEventValid(t *testing.T) {
 
 	time.Sleep(50 * time.Millisecond)
 	assert.Equal(t, int64(1), received.Load())
+}
+
+func TestHandlePostEventKeepsNumbersExact(t *testing.T) {
+	received := make(chan *event.Event, 1)
+	cfg := testutil.DefaultRuntimeConfig()
+	cfg.MinPriority = event.PriorityDebug
+	out := pipeline.NewOutput(&testutil.MockDriver{DriverName: "test", SendFunc: func(_ context.Context, evt *event.Event) error {
+		received <- evt
+		return nil
+	}}, &cfg, nil)
+
+	srv := buildTestServer(t, []*pipeline.Output{out})
+
+	body := `{"output":"o","priority":"Warning","rule":"r","source":"syscall","time":"2026-01-01T00:00:00Z",` +
+		`"output_fields":{"evt.time":1767225600123456789,"proc.pid":1234567},"unknown":1}`
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+
+	resp, err := srv.ingestion.Test(req)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	require.Equal(t, 200, resp.StatusCode)
+
+	evt := <-received
+	assert.Equal(t, "1767225600123456789", fmt.Sprint(evt.OutputFields["evt.time"]))
+	assert.Equal(t, "1234567", fmt.Sprint(evt.OutputFields["proc.pid"]))
+}
+
+func TestHandlePostEventRefusesTrailingData(t *testing.T) {
+	srv := buildTestServer(t, nil)
+
+	body := `{"output":"o","priority":"Warning","rule":"r","source":"syscall","time":"2026-01-01T00:00:00Z"} {}`
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+
+	resp, err := srv.ingestion.Test(req)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	assert.Equal(t, 400, resp.StatusCode)
 }
 
 func TestHandlePostEventInvalidJSON(t *testing.T) {

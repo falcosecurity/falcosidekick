@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"strings"
 
 	"go.opentelemetry.io/otel/attribute"
 	sdkresource "go.opentelemetry.io/otel/sdk/resource"
@@ -98,6 +99,9 @@ func fieldAttribute(key string, value any) attribute.KeyValue {
 	case json.Number:
 		if n, err := v.Int64(); err == nil {
 			return attribute.Int64(key, n)
+		}
+		if f, err := v.Float64(); err == nil && strings.ContainsAny(v.String(), ".eE") {
+			return attribute.Float64(key, f)
 		}
 		return attribute.String(key, v.String())
 	case nil:
