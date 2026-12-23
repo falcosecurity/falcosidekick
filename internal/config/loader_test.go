@@ -326,3 +326,18 @@ func TestLoadRefusesUnknownKeysEvenWhenNull(t *testing.T) {
 	require.NoError(t, err, "a null known key is omitted")
 	assert.Equal(t, 1000, cfg.Metrics.MaxLabelValues)
 }
+
+func TestLoadNullSectionKeepsEnvOverrides(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	require.NoError(t, os.WriteFile(path, []byte("metrics:\n  # max_label_values: 500\nruntime_defaults:\n  retry:\n"), 0o600))
+	t.Setenv("FALCOSIDEKICK_METRICS_MAX_LABEL_VALUES", "500")
+	t.Setenv("FALCOSIDEKICK_RUNTIME_DEFAULTS_RETRY_MAX_ATTEMPTS", "7")
+
+	// viper walks its keys in map order: load often enough to hit the order that lost the overrides.
+	for range 50 {
+		cfg, err := Load(path)
+		require.NoError(t, err)
+		require.Equal(t, 500, cfg.Metrics.MaxLabelValues, "the environment overrides a null section")
+		require.Equal(t, 7, cfg.RuntimeDefaults.Retry.MaxAttempts, "the environment overrides a nested null section")
+	}
+}
