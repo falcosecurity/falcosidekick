@@ -40,10 +40,12 @@ func Load(configPath string) (*Config, error) {
 		if err != nil {
 			return nil, err
 		}
-		// viper drops null keys: decode the file alone first, so a null under an unknown key is refused.
+		// viper would apply a null section's defaults over its environment variables: decode the file alone first,
+		// so a null under an unknown key is refused, then drop the nulls.
 		if err := checkFileKeys(settings); err != nil {
 			return nil, err
 		}
+		utils.DropNulls(settings)
 		if err := v.MergeConfigMap(settings); err != nil {
 			return nil, fmt.Errorf("config read %q: %w", configPath, err)
 		}
