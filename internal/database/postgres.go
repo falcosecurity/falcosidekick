@@ -99,8 +99,12 @@ const (
 	maxRetryDelay   = 5 * time.Second
 )
 
+// cannotConnectNow is the SQLSTATE postgres answers while it starts up, recovers or shuts down.
+const cannotConnectNow = "57P03"
+
 // pingUntilReady retries until postgres answers or ctx ends. A reply from postgres itself, such as
-// a refused password or a missing database, cannot change by retrying and fails at once.
+// a refused password or a missing database, cannot change by retrying and fails at once, except that
+// postgres does not accept connections yet.
 func pingUntilReady(ctx context.Context, db *sql.DB) error {
 	delay := firstRetryDelay
 	for attempt := 1; ; attempt++ {
@@ -108,7 +112,7 @@ func pingUntilReady(ctx context.Context, db *sql.DB) error {
 		if err == nil {
 			return nil
 		}
-		if _, refused := errors.AsType[*pgconn.PgError](err); refused || ctx.Err() != nil {
+		if _, replied := errors.AsType[*pgconn.PgError](err); (replied && !notAcceptingYet(err)) || ctx.Err() != nil {
 			return err
 		}
 		slog.Warn("postgres not reachable yet, retrying", "attempt", attempt, "retry_in", delay, "error", errorClass(err))
@@ -127,6 +131,8 @@ func pingUntilReady(ctx context.Context, db *sql.DB) error {
 func errorClass(err error) string {
 	var netErr net.Error
 	switch {
+	case notAcceptingYet(err):
+		return "not accepting connections yet"
 	case errors.Is(err, syscall.ECONNREFUSED):
 		return "connection refused"
 	case errors.As(err, &netErr) && netErr.Timeout():
@@ -138,4 +144,9 @@ func errorClass(err error) string {
 		}
 		return "unreachable"
 	}
+}
+
+func notAcceptingYet(err error) bool {
+	pgErr, ok := errors.AsType[*pgconn.PgError](err)
+	return ok && pgErr.Code == cannotConnectNow
 }
