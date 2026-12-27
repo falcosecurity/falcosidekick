@@ -142,7 +142,55 @@ func TestPingFailsAtOnceWhenPostgresAnswers(t *testing.T) {
 	})
 }
 
+// A postgres that is starting up or recovering answers SQLSTATE 57P03 until it accepts connections;
+// Sidekick waits for it as for a refused connection.
+func TestPingWaitsWhilePostgresStartsUp(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		starting := &pgconn.PgError{Code: cannotConnectNow, Message: "the database system is starting up"}
+		db, s := scriptDB(t, errRefused, starting, starting)
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		start := time.Now()
+		require.NoError(t, pingUntilReady(ctx, db))
+		assert.Equal(t, 4, s.pings)
+		assert.Equal(t, 250*time.Millisecond+500*time.Millisecond+time.Second, time.Since(start), "backoff doubles")
+	})
+}
+
+// A postgres still starting up when connect_timeout ends fails startup with its reply.
+func TestPingGivesUpAtTheTimeoutWhilePostgresStartsUp(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		errs := make([]error, 100)
+		for i := range errs {
+			errs[i] = &pgconn.PgError{Code: cannotConnectNow, Message: "the database system is not yet accepting connections"}
+		}
+		db, _ := scriptDB(t, errs...)
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		start := time.Now()
+		err := pingUntilReady(ctx, db)
+		pgErr, ok := errors.AsType[*pgconn.PgError](err)
+		require.True(t, ok, "the last reply is kept: %v", err)
+		assert.Equal(t, cannotConnectNow, pgErr.Code)
+		assert.Equal(t, 30*time.Second, time.Since(start), "no wait beyond connect_timeout")
+	})
+}
+
+// Other replies from postgres still fail at once.
+func TestPingFailsAtOnceOnAMissingDatabase(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		db, s := scriptDB(t, &pgconn.PgError{Code: "3D000", Message: `database "falco" does not exist`})
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		start := time.Now()
+		require.Error(t, pingUntilReady(ctx, db))
+		assert.Equal(t, 1, s.pings)
+		assert.Zero(t, time.Since(start))
+	})
+}
+
 func TestErrorClassNamesTheCauseOnly(t *testing.T) {
 	assert.Equal(t, "connection refused", errorClass(errRefused))
 	assert.Equal(t, "unreachable", errorClass(errors.New("postgres://user:secret@db: boom")))
+	assert.Equal(t, "not accepting connections yet", errorClass(&pgconn.PgError{Code: cannotConnectNow}))
 }
