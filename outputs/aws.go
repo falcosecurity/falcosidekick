@@ -37,9 +37,12 @@ import (
 )
 
 // awsConfigLoadOptions returns the options that make the default AWS config
-// chain honour the documented aws.accesskeyid and aws.secretaccesskey settings.
+// chain honour the documented aws.accesskeyid, aws.secretaccesskey and aws.region settings.
 func awsConfigLoadOptions(config *types.Configuration) []func(*awsconfig.LoadOptions) error {
 	var opts []func(*awsconfig.LoadOptions) error
+	if config.AWS.Region != "" {
+		opts = append(opts, awsconfig.WithRegion(config.AWS.Region))
+	}
 	if config.AWS.AccessKeyID != "" && config.AWS.SecretAccessKey != "" {
 		opts = append(opts, awsconfig.WithCredentialsProvider(
 			credentials.NewStaticCredentialsProvider(config.AWS.AccessKeyID, config.AWS.SecretAccessKey, "")))

@@ -104,3 +104,20 @@ func TestAWSConfigLoadOptionsUsesStaticKeys(t *testing.T) {
 	require.Equal(t, "env-id", retrieve("", "").AccessKeyID)
 	require.Equal(t, "env-id", retrieve("config-id", "").AccessKeyID)
 }
+
+// TestAWSConfigLoadOptionsUsesRegion covers the documented aws.region setting,
+// which LoadDefaultConfig alone reads only from the environment.
+func TestAWSConfigLoadOptionsUsesRegion(t *testing.T) {
+	t.Setenv("AWS_REGION", "env-region")
+	t.Setenv("AWS_PROFILE", "")
+	t.Setenv("AWS_CONFIG_FILE", filepath.Join(t.TempDir(), "config"))
+	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", filepath.Join(t.TempDir(), "credentials"))
+
+	for setting, want := range map[string]string{"config-region": "config-region", "": "env-region"} {
+		config := &types.Configuration{}
+		config.AWS.Region = setting
+		awscfg, err := awsconfig.LoadDefaultConfig(context.Background(), awsConfigLoadOptions(config)...)
+		require.NoError(t, err)
+		require.Equal(t, want, awscfg.Region)
+	}
+}
