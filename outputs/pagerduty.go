@@ -4,6 +4,7 @@ package outputs
 
 import (
 	"context"
+	"net/http"
 	"sort"
 	"strings"
 	"time"
@@ -15,10 +16,7 @@ import (
 	"github.com/falcosecurity/falcosidekick/types"
 )
 
-const (
-	USEndpoint string = "https://events.pagerduty.com"
-	EUEndpoint string = "https://events.eu.pagerduty.com"
-)
+const EUEndpoint string = "https://events.eu.pagerduty.com"
 
 // PagerdutyPost posts alert event to Pagerduty
 func (c *Client) PagerdutyPost(falcopayload types.FalcoPayload) {
@@ -26,13 +24,15 @@ func (c *Client) PagerdutyPost(falcopayload types.FalcoPayload) {
 
 	event := createPagerdutyEvent(falcopayload, c.Config.Pagerduty)
 
+	var err error
 	if strings.ToLower(c.Config.Pagerduty.Region) == "eu" {
-		pagerduty.WithV2EventsAPIEndpoint(EUEndpoint)
+		client := pagerduty.NewClient("", pagerduty.WithV2EventsAPIEndpoint(EUEndpoint))
+		client.HTTPClient = http.DefaultClient
+		_, err = client.ManageEventWithContext(context.Background(), &event)
 	} else {
-		pagerduty.WithV2EventsAPIEndpoint(USEndpoint)
+		_, err = pagerduty.ManageEventWithContext(context.Background(), event)
 	}
-
-	if _, err := pagerduty.ManageEventWithContext(context.Background(), event); err != nil {
+	if err != nil {
 		go c.CountMetric(Outputs, 1, []string{"output:pagerduty", "status:error"})
 		c.Stats.Pagerduty.Add(Error, 1)
 		c.PromStats.Outputs.With(map[string]string{"destination": "pagerduty", "status": Error}).Inc()
