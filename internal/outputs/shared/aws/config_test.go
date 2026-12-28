@@ -52,6 +52,15 @@ func TestSchemaFieldsMarkCredentialsSecret(t *testing.T) {
 	}
 }
 
+func TestValidRegion(t *testing.T) {
+	for _, valid := range []string{"eu-west-1", "us-gov-east-1", "cn-north-1"} {
+		assert.True(t, ValidRegion(valid), valid)
+	}
+	for _, invalid := range []string{"", "amazonaws", "internal", "EU-WEST-1"} {
+		assert.False(t, ValidRegion(invalid), invalid)
+	}
+}
+
 func TestValidate(t *testing.T) {
 	tests := []struct {
 		name    string

@@ -142,12 +142,16 @@ func TestCreateValidation(t *testing.T) {
 		wantErr string
 	}{
 		{name: "minimal, region from the queue url", cfg: map[string]any{"queue_url": queueURL}},
+		{name: "region from fips queue url", cfg: map[string]any{"queue_url": "https://sqs-fips.us-east-1.amazonaws.com/123456789012/falco"}},
+		{name: "region from vpce queue url", cfg: map[string]any{"queue_url": "https://vpce-0123456789abcdef0-1234abcd.sqs.eu-west-1.vpce.amazonaws.com/123456789012/falco"}},
 		{name: "missing queue url", cfg: map[string]any{}, wantErr: "queue_url: is required"},
 		{name: "relative queue url", cfg: map[string]any{"queue_url": "123456789012/falco"}, wantErr: "queue_url: must be an http or https URL"},
 		{name: "no region anywhere", cfg: map[string]any{"queue_url": "http://localhost:4566/000000000000/falco"}, wantErr: "region: is required"},
+		{name: "non-regional sqs host needs explicit region", cfg: map[string]any{"queue_url": "https://sqs.internal.example/000000000000/falco"}, wantErr: "region: is required"},
 		{name: "shared aws validation", cfg: map[string]any{"queue_url": queueURL, "role_arn": "x"}, wantErr: "role_arn: must be an IAM role ARN"},
 		{name: "unknown key", cfg: map[string]any{"queue_url": queueURL, "url": "x"}, wantErr: "unknown keys: url"},
 		{name: "fifo queue", cfg: map[string]any{"queue_url": queueURL + ".fifo"}, wantErr: "queue_url: FIFO queues are not supported"},
+		{name: "fifo queue with trailing slash", cfg: map[string]any{"queue_url": queueURL + ".fifo/"}, wantErr: "queue_url: FIFO queues are not supported"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -166,12 +170,19 @@ func TestCreateValidation(t *testing.T) {
 
 func TestQueueRegion(t *testing.T) {
 	tests := map[string]string{
-		"https://sqs.us-east-2.amazonaws.com/1/q":                     "us-east-2",
-		"https://sqs.cn-north-1.amazonaws.com.cn/1/q":                 "cn-north-1",
-		"https://eu-west-1.queue.amazonaws.com/1/q":                   "eu-west-1",
-		"http://sqs.eu-central-1.localhost.localstack.cloud:4566/1/q": "eu-central-1",
-		"http://localhost:4566/000000000000/q":                        "",
-		"http://[::1":                                                 "",
+		"https://sqs.us-east-2.amazonaws.com/1/q":                                                      "us-east-2",
+		"https://SQS.US-EAST-2.AMAZONAWS.COM/1/q":                                                      "us-east-2",
+		"https://sqs-fips.us-gov-west-1.amazonaws.com/1/q":                                             "us-gov-west-1",
+		"https://sqs.cn-north-1.amazonaws.com.cn/1/q":                                                  "cn-north-1",
+		"https://eu-west-1.queue.amazonaws.com/1/q":                                                    "eu-west-1",
+		"https://vpce-0123456789abcdef0-1234abcd.sqs.eu-west-1.vpce.amazonaws.com/1/q":                 "eu-west-1",
+		"https://vpce-0123456789abcdef0-1234abcd-eu-west-1a.sqs-fips.eu-west-1.vpce.amazonaws.com/1/q": "eu-west-1",
+		"http://sqs.eu-central-1.localhost.localstack.cloud:4566/1/q":                                  "eu-central-1",
+		"https://sqs.amazonaws.com/1/q":                                                                "",
+		"https://sqs.internal.example/1/q":                                                             "",
+		"https://events.queue.internal/1/q":                                                            "",
+		"http://localhost:4566/000000000000/q":                                                         "",
+		"http://[::1":                                                                                  "",
 	}
 	for queue, want := range tests {
 		assert.Equal(t, want, queueRegion(queue), queue)

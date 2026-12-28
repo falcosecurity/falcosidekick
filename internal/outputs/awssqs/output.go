@@ -84,7 +84,7 @@ func (c *config) validate() utils.ValidationErrors {
 		errs.Add("queue_url", "is required")
 	case !shared.IsAbsoluteHTTPURL(c.QueueURL):
 		errs.Add("queue_url", "must be an http or https URL")
-	case strings.HasSuffix(c.QueueURL, ".fifo"):
+	case isFIFOQueueURL(c.QueueURL):
 		// A FIFO queue rejects every message without a MessageGroupId.
 		errs.Add("queue_url", "FIFO queues are not supported")
 	}
@@ -92,6 +92,14 @@ func (c *config) validate() utils.ValidationErrors {
 		return errs
 	}
 	return nil
+}
+
+func isFIFOQueueURL(queueURL string) bool {
+	u, err := url.Parse(queueURL)
+	if err != nil {
+		return false
+	}
+	return strings.HasSuffix(strings.TrimRight(u.Path, "/"), ".fifo")
 }
 
 func createOutput(raw map[string]any, _ output.Deps) (output.Driver, error) {
@@ -109,20 +117,30 @@ func createOutput(raw map[string]any, _ output.Deps) (output.Driver, error) {
 	return &driver{client: sqs.NewFromConfig(awsCfg), cfg: cfg}, nil
 }
 
-// queueRegion reads the region from a sqs.<region>.<domain> or legacy <region>.queue.<domain> host.
+// queueRegion reads the region from standard, FIPS, legacy, or Interface VPC Endpoint SQS hosts.
 func queueRegion(queueURL string) string {
 	u, err := url.Parse(queueURL)
 	if err != nil {
 		return ""
 	}
-	labels := strings.Split(u.Hostname(), ".")
+	labels := strings.Split(strings.ToLower(u.Hostname()), ".")
+	var candidate string
 	switch {
-	case len(labels) > 2 && labels[0] == "sqs":
-		return labels[1]
+	case len(labels) > 2 && isSQSHostLabel(labels[0]):
+		candidate = labels[1]
 	case len(labels) > 2 && labels[1] == "queue":
-		return labels[0]
+		candidate = labels[0]
+	case len(labels) > 4 && strings.HasPrefix(labels[0], "vpce-") && isSQSHostLabel(labels[1]) && labels[3] == "vpce":
+		candidate = labels[2]
 	}
-	return ""
+	if !sharedaws.ValidRegion(candidate) {
+		return ""
+	}
+	return candidate
+}
+
+func isSQSHostLabel(label string) bool {
+	return label == "sqs" || label == "sqs-fips"
 }
 
 func (d *driver) Name() string { return name }

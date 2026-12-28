@@ -89,7 +89,7 @@ func (c *config) validate() (topic arn.ARN, errs utils.ValidationErrors) {
 	var err error
 	if c.TopicARN == "" {
 		errs.Add("topic_arn", "is required")
-	} else if topic, err = arn.Parse(c.TopicARN); err != nil || topic.Service != "sns" || topic.Resource == "" {
+	} else if topic, err = arn.Parse(c.TopicARN); err != nil || topic.Service != "sns" || !sharedaws.ValidRegion(topic.Region) || topic.Resource == "" {
 		errs.Add("topic_arn", "must be an SNS topic ARN (arn:aws:sns:REGION:ACCOUNT:NAME)")
 	} else if strings.HasSuffix(topic.Resource, ".fifo") {
 		// A FIFO topic rejects every message without a MessageGroupId.
