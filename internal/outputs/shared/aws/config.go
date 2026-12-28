@@ -95,10 +95,15 @@ func SchemaFields() []output.SchemaField {
 	}, shared.TLSClientSchemaFields()...)
 }
 
+// ValidRegion reports whether region has the syntax of an AWS region, such as eu-west-1.
+func ValidRegion(region string) bool {
+	return regionPattern.MatchString(region)
+}
+
 // Validate checks the fields that need no AWS lookup.
 func (c *Config) Validate() utils.ValidationErrors {
 	var errs utils.ValidationErrors
-	if c.Region != "" && !regionPattern.MatchString(c.Region) {
+	if c.Region != "" && !ValidRegion(c.Region) {
 		errs.Add("region", "invalid region")
 	}
 	switch {

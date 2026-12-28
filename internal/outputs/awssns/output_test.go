@@ -120,6 +120,8 @@ func TestCreateValidation(t *testing.T) {
 		{name: "missing topic", cfg: map[string]any{}, wantErr: "topic_arn: is required"},
 		{name: "not an arn", cfg: map[string]any{"topic_arn": "falco"}, wantErr: "topic_arn: must be an SNS topic ARN"},
 		{name: "arn of another service", cfg: map[string]any{"topic_arn": "arn:aws:sqs:eu-west-1:123456789012:falco"}, wantErr: "topic_arn: must be an SNS topic ARN"},
+		{name: "arn without region", cfg: map[string]any{"topic_arn": "arn:aws:sns::123456789012:falco"}, wantErr: "topic_arn: must be an SNS topic ARN"},
+		{name: "arn with invalid region", cfg: map[string]any{"topic_arn": "arn:aws:sns:internal:123456789012:falco"}, wantErr: "topic_arn: must be an SNS topic ARN"},
 		{name: "unknown v2 key", cfg: map[string]any{"topic_arn": topicARN, "rawjson": true}, wantErr: "unknown keys: rawjson"},
 		{name: "fifo topic", cfg: map[string]any{"topic_arn": topicARN + ".fifo"}, wantErr: "topic_arn: FIFO topics are not supported"},
 		{name: "shared aws validation", cfg: map[string]any{"topic_arn": topicARN, "external_id": "x1"}, wantErr: "external_id: requires role_arn"},
