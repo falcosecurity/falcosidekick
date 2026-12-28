@@ -201,7 +201,9 @@ func (c *Client) createOrUpdatePolicyReport(result *wgpolicy.PolicyReportResult,
 		if errorsv1.IsNotFound(err) {
 			utils.Log(utils.InfoLvl, c.OutputType, fmt.Sprintf("Can't find the namespace '%v', fallback to '%v'", namespace, defaultNamespace))
 			namespace = defaultNamespace
-			result.Subjects[0].Namespace = defaultNamespace
+			if len(result.Subjects) > 0 {
+				result.Subjects[0].Namespace = defaultNamespace
+			}
 		}
 	}
 
@@ -218,9 +220,7 @@ func (c *Client) createOrUpdatePolicyReport(result *wgpolicy.PolicyReportResult,
 
 	policyr.Results = append(policyr.Results, *result)
 
-	if len(policyr.Results) > c.Config.PolicyReport.MaxEvents {
-		policyr.Results = policyr.Results[1:]
-	}
+	policyr.Results = newestResults(policyr.Results, c.Config.PolicyReport.MaxEvents)
 
 	policyr.Summary = getSummary(policyr.Results)
 
@@ -273,9 +273,7 @@ func (c *Client) createOrUpdateClusterPolicyReport(result *wgpolicy.PolicyReport
 
 	cpolicyr.Results = append(cpolicyr.Results, *result)
 
-	if len(cpolicyr.Results) > c.Config.PolicyReport.MaxEvents {
-		cpolicyr.Results = cpolicyr.Results[1:]
-	}
+	cpolicyr.Results = newestResults(cpolicyr.Results, c.Config.PolicyReport.MaxEvents)
 
 	cpolicyr.Summary = getSummary(cpolicyr.Results)
 
@@ -310,6 +308,16 @@ func (c *Client) createOrUpdateClusterPolicyReport(result *wgpolicy.PolicyReport
 		utils.Log(utils.InfoLvl, c.OutputType, fmt.Sprintf("%v the ClusterPolicy Report %v", action, policyReportName))
 		return nil
 	}
+}
+
+// newestResults keeps the newest maxEvents results (the last ones), all of them dropped when
+// maxEvents isn't positive.
+func newestResults(results []wgpolicy.PolicyReportResult, maxEvents int) []wgpolicy.PolicyReportResult {
+	maxEvents = max(maxEvents, 0)
+	if len(results) > maxEvents {
+		return results[len(results)-maxEvents:]
+	}
+	return results
 }
 
 func getSummary(results []wgpolicy.PolicyReportResult) wgpolicy.PolicyReportSummary {
