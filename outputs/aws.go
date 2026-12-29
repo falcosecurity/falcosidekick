@@ -17,6 +17,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/credentials"
+	"github.com/aws/aws-sdk-go-v2/credentials/stscreds"
 	"github.com/aws/aws-sdk-go-v2/service/cloudwatchlogs"
 	cloudwatchlogstypes "github.com/aws/aws-sdk-go-v2/service/cloudwatchlogs/types"
 	"github.com/aws/aws-sdk-go-v2/service/kinesis"
@@ -35,6 +36,9 @@ import (
 	otlpmetrics "github.com/falcosecurity/falcosidekick/outputs/otlp_metrics"
 	"github.com/falcosecurity/falcosidekick/types"
 )
+
+// awsRoleSessionName identifies the sessions of the assumed role in CloudTrail.
+const awsRoleSessionName = "falcosidekick"
 
 // awsConfigLoadOptions returns the options that make the default AWS config
 // chain honour the documented aws.accesskeyid, aws.secretaccesskey and aws.region settings.
@@ -58,6 +62,18 @@ func NewAWSClient(config *types.Configuration, stats *types.Statistics, promStat
 	if err != nil {
 		utils.Log(utils.ErrorLvl, "AWS", fmt.Sprintf("Error loading AWS config: %v", err.Error()))
 		return nil, errors.New("error while loading AWS config")
+	}
+
+	if config.AWS.RoleARN != "" {
+		// The STS client keeps the credentials loaded above, they are the ones allowed to assume the role.
+		provider := stscreds.NewAssumeRoleProvider(sts.NewFromConfig(awscfg), config.AWS.RoleARN,
+			func(o *stscreds.AssumeRoleOptions) {
+				o.RoleSessionName = awsRoleSessionName
+				if config.AWS.ExternalID != "" {
+					o.ExternalID = aws.String(config.AWS.ExternalID)
+				}
+			})
+		awscfg.Credentials = aws.NewCredentialsCache(provider)
 	}
 
 	if config.AWS.CheckIdentity {

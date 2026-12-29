@@ -7,12 +7,14 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"fmt"
 	"hash/crc32"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
@@ -120,4 +122,85 @@ func TestAWSConfigLoadOptionsUsesRegion(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, want, awscfg.Region)
 	}
+}
+
+// TestNewAWSClientAssumesRole covers the documented aws.rolearn and aws.externalid
+// settings, which LoadDefaultConfig alone ignores.
+func TestNewAWSClientAssumesRole(t *testing.T) {
+	const roleARN = "arn:aws:iam::123456789012:role/falcosidekick"
+
+	type stsCall struct{ action, roleARN, externalID, authorization string }
+	var calls []stsCall
+	denied := false
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		action := r.FormValue("Action")
+		calls = append(calls, stsCall{action, r.FormValue("RoleArn"), r.FormValue("ExternalId"), r.Header.Get("Authorization")})
+		w.Header().Set("Content-Type", "text/xml")
+		switch {
+		case action == "AssumeRole" && denied:
+			w.WriteHeader(http.StatusForbidden)
+			fmt.Fprint(w, `<ErrorResponse><Error><Type>Sender</Type><Code>AccessDenied</Code><Message>denied</Message></Error></ErrorResponse>`)
+		case action == "AssumeRole":
+			fmt.Fprintf(w, `<AssumeRoleResponse><AssumeRoleResult><Credentials><AccessKeyId>role-id</AccessKeyId><SecretAccessKey>role-secret</SecretAccessKey><SessionToken>role-token</SessionToken><Expiration>%s</Expiration></Credentials></AssumeRoleResult></AssumeRoleResponse>`,
+				time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
+		default:
+			fmt.Fprint(w, `<GetCallerIdentityResponse><GetCallerIdentityResult/></GetCallerIdentityResponse>`)
+		}
+	}))
+	defer ts.Close()
+
+	t.Setenv("AWS_ENDPOINT_URL_STS", ts.URL)
+	t.Setenv("AWS_REGION", "us-east-1")
+	t.Setenv("AWS_ACCESS_KEY_ID", "base-id")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "base-secret")
+	t.Setenv("AWS_SESSION_TOKEN", "")
+	t.Setenv("AWS_PROFILE", "")
+	t.Setenv("AWS_CONFIG_FILE", filepath.Join(t.TempDir(), "config"))
+	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", filepath.Join(t.TempDir(), "credentials"))
+	t.Setenv("AWS_EC2_METADATA_DISABLED", "true")
+
+	newClient := func(roleARN, externalID string) (*Client, error) {
+		calls = nil
+		config := &types.Configuration{}
+		config.AWS.RoleARN = roleARN
+		config.AWS.ExternalID = externalID
+		config.AWS.CheckIdentity = true
+		return NewAWSClient(config, nil, nil, nil, nil, nil)
+	}
+
+	for _, externalID := range []string{"external-id", ""} {
+		client, err := newClient(roleARN, externalID)
+		require.NoError(t, err)
+
+		// The outputs sign with the credentials of the role, which are requested once.
+		creds, err := client.AWSConfig.Credentials.Retrieve(context.Background())
+		require.NoError(t, err)
+		require.Equal(t, "role-id", creds.AccessKeyID)
+		require.Equal(t, "role-token", creds.SessionToken)
+
+		require.Len(t, calls, 2)
+		require.Equal(t, "AssumeRole", calls[0].action)
+		require.Equal(t, roleARN, calls[0].roleARN)
+		require.Equal(t, externalID, calls[0].externalID)
+		require.Contains(t, calls[0].authorization, "Credential=base-id/")
+		require.Equal(t, "GetCallerIdentity", calls[1].action)
+		require.Contains(t, calls[1].authorization, "Credential=role-id/")
+	}
+
+	// Without a role the credentials of the default chain are used as they are.
+	client, err := newClient("", "external-id")
+	require.NoError(t, err)
+	creds, err := client.AWSConfig.Credentials.Retrieve(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, "base-id", creds.AccessKeyID)
+	require.Len(t, calls, 1)
+	require.Equal(t, "GetCallerIdentity", calls[0].action)
+
+	// A role that cannot be assumed fails the identity check, it does not fall back to the base credentials.
+	denied = true
+	_, err = newClient(roleARN, "")
+	require.Error(t, err)
+	require.Len(t, calls, 1)
+	require.Equal(t, "AssumeRole", calls[0].action)
 }
