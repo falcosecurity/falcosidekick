@@ -17,8 +17,10 @@
 package pipeline
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -144,6 +146,26 @@ func TestEnrichTemplateErrorContinues(t *testing.T) {
 	e.Enrich(evt)
 	_, exists := evt.OutputFields["bad"]
 	assert.False(t, exists)
+}
+
+func TestEnrichLogsAFailedTemplate(t *testing.T) {
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+
+	cfg := testEnricherConfig()
+	cfg.TemplatedFields = map[string]string{
+		"good": `process={{ index . "proc.name" }}`,
+		"size": `{{ if gt (index . "proc.name") 1000 }}high{{ end }}`,
+	}
+	e, err := NewEnricher(cfg)
+	require.NoError(t, err)
+
+	e.Enrich(newTestEvent())
+	assert.Equal(t, 1, strings.Count(logs.String(), "\n"), "one line for the failed template, none for the good one")
+	assert.Contains(t, logs.String(), `level=DEBUG msg="templated field left out of the event" field=size error=`)
+	assert.Contains(t, logs.String(), "incompatible types for comparison")
 }
 
 func TestEnrichInjectsCustomTags(t *testing.T) {

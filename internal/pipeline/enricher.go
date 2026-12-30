@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"sort"
 	"strings"
 	"text/template"
@@ -77,6 +78,8 @@ func (e *Enricher) evaluateTemplatedFields(evt *event.Event) {
 	for k, tmpl := range e.templatedFields {
 		var buf bytes.Buffer
 		if err := tmpl.Execute(&buf, evt.OutputFields); err != nil {
+			// Not a warning: gt, ge, lt and le also fail for every event without the field they compare.
+			slog.Debug("templated field left out of the event", "field", k, "error", err)
 			continue
 		}
 		evt.OutputFields[k] = buf.String()
