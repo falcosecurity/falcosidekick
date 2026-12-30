@@ -132,7 +132,7 @@ Sidekick reads the JSON of Falco's `http_output` (`json_output: true`).
 | Key | Effect |
 | --- | --- |
 | `custom_fields` | static output fields added to every event |
-| `templated_fields` | output fields computed by a Go template over the event's output fields |
+| `templated_fields` | output fields computed by a Go template over the event's output fields. A number needs `.Int64` or `.Float64` in a comparison: `{{ if gt (index . "proc.pid").Int64 1000 }}high{{ end }}`. A template that fails leaves its field out |
 | `custom_tags` | tags added to every event |
 | `bracket_replacer` | replaces `[` and `]` in output field names |
 | `truncate_event_threshold` | off by default (`0`): above this event JSON size, string fields longer than `truncate_field_threshold` are cut. Cutting loses evidence, so set it only for a destination with a size limit |
