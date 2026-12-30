@@ -5,6 +5,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -82,12 +83,31 @@ func TestEnvVarsReachConfig(t *testing.T) {
 		t.Run(tc.env, func(t *testing.T) {
 			t.Setenv(tc.env, tc.value)
 
-			// getConfig parses os.Args with the global kingpin parser, which rejects the test flags.
-			args, cmdLine := os.Args, kingpin.CommandLine
-			os.Args, kingpin.CommandLine = []string{"falcosidekick"}, kingpin.New("falcosidekick", "")
-			t.Cleanup(func() { os.Args, kingpin.CommandLine = args, cmdLine })
-
-			require.Equal(t, tc.value, fmt.Sprint(tc.got(getConfig())))
+			require.Equal(t, tc.value, fmt.Sprint(tc.got(loadConfig(t))))
 		})
 	}
+}
+
+// TestEnvVarsReachEmptySections covers a config file that names a section and
+// leaves it empty, as config_example.yaml does.
+func TestEnvVarsReachEmptySections(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	require.NoError(t, os.WriteFile(path, []byte("webhook:\n  # address: \"\"\naws:\n  sqs:\n    # url: \"\"\n"), 0o600))
+	t.Setenv("WEBHOOK_ADDRESS", "http://webhook.example.com")
+	t.Setenv("AWS_SQS_URL", "https://sqs.example.com/queue")
+
+	c := loadConfig(t, "-c", path)
+	require.Equal(t, "http://webhook.example.com", c.Webhook.Address)
+	require.Equal(t, "POST", c.Webhook.Method, "the defaults of an empty section stay")
+	require.Equal(t, "https://sqs.example.com/queue", c.AWS.SQS.URL)
+}
+
+// loadConfig runs getConfig with the given arguments. getConfig parses os.Args
+// with the global kingpin parser, which rejects the test flags.
+func loadConfig(t *testing.T, flags ...string) *types.Configuration {
+	t.Helper()
+	args, cmdLine := os.Args, kingpin.CommandLine
+	os.Args, kingpin.CommandLine = append([]string{"falcosidekick"}, flags...), kingpin.New("falcosidekick", "")
+	t.Cleanup(func() { os.Args, kingpin.CommandLine = args, cmdLine })
+	return getConfig()
 }

@@ -456,6 +456,23 @@ func init() {
 	}
 }
 
+// openEmptySections replaces every section of the config file without a value, like "webhook:", with an empty map.
+// viper takes such a section as one key that holds its defaults and never looks up the env vars below it.
+func openEmptySections(v *viper.Viper) {
+	for _, key := range v.AllKeys() {
+		if _, ok := v.Get(key).(map[string]any); !ok {
+			continue
+		}
+		section := map[string]any{}
+		for path := strings.Split(key, "."); len(path) > 0; path = path[:len(path)-1] {
+			section = map[string]any{path[len(path)-1]: section}
+		}
+		if err := v.MergeConfigMap(section); err != nil {
+			utils.Log(utils.ErrorLvl, "", fmt.Sprintf("Error when reading the section %v of the config file : %v", key, err))
+		}
+	}
+}
+
 func getConfig() *types.Configuration {
 	c := &types.Configuration{
 		Customfields:    make(map[string]string),
@@ -648,6 +665,7 @@ func getConfig() *types.Configuration {
 		if err != nil {
 			utils.Log(utils.ErrorLvl, "", fmt.Sprintf("Error when reading config file : %v", err))
 		}
+		openEmptySections(v)
 	}
 	v.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
 	v.AutomaticEnv()
