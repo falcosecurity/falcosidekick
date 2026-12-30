@@ -17,7 +17,11 @@
 package api
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
+	"io"
 
 	"github.com/gofiber/fiber/v3"
 
@@ -29,7 +33,7 @@ import (
 
 func (s *Server) handlePostEvent(c fiber.Ctx) error {
 	var evt event.Event
-	if err := c.Bind().JSON(&evt); err != nil {
+	if err := decodeEvent(c.Body(), &evt); err != nil {
 		s.recordRequest(core.IngestInvalid)
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
 			"error": "invalid JSON",
@@ -46,6 +50,20 @@ func (s *Server) handlePostEvent(c fiber.Ctx) error {
 
 	s.pipeline.ProcessEvent(context.Background(), &evt)
 	return c.SendStatus(fiber.StatusOK)
+}
+
+// decodeEvent decodes one event and rejects trailing data. Numbers stay json.Number:
+// Falco writes evt.time in nanoseconds, more digits than a float64 keeps.
+func decodeEvent(body []byte, evt *event.Event) error {
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.UseNumber()
+	if err := dec.Decode(evt); err != nil {
+		return err
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return errors.New("unexpected data after the JSON value")
+	}
+	return nil
 }
 
 func (s *Server) recordRequest(status string) {
