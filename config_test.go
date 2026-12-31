@@ -5,6 +5,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -14,6 +15,25 @@ import (
 
 	"github.com/falcosecurity/falcosidekick/types"
 )
+
+// TestSyslogProtocolDefaultsToTCP covers a config with only a host and a port, see #1200.
+func TestSyslogProtocolDefaultsToTCP(t *testing.T) {
+	for name, content := range map[string]string{
+		"unset": "syslog:\n  host: 127.0.0.1\n  port: \"514\"\n",
+		"empty": "syslog:\n  host: 127.0.0.1\n  port: \"514\"\n  protocol: \"\"\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			file := filepath.Join(t.TempDir(), "config.yaml")
+			require.NoError(t, os.WriteFile(file, []byte(content), 0o600))
+
+			args, cmdLine := os.Args, kingpin.CommandLine
+			os.Args, kingpin.CommandLine = []string{"falcosidekick", "-c", file}, kingpin.New("falcosidekick", "")
+			t.Cleanup(func() { os.Args, kingpin.CommandLine = args, cmdLine })
+
+			require.Equal(t, "tcp", getConfig().Syslog.Protocol)
+		})
+	}
+}
 
 // TestTelegramMessageThreadIDDefaultRegistered guards against regression of #1283:
 // the MessageThreadID env var (TELEGRAM_MESSAGETHREADID) and yaml key
