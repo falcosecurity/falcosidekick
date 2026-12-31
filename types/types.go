@@ -293,7 +293,7 @@ type AlertmanagerOutputConfig struct {
 	ExpiresAfter             int
 	ExtraLabels              map[string]string
 	ExtraAnnotations         map[string]string
-	CustomSeverityMap        map[PriorityType]string
+	CustomSeverityMap        map[PriorityType]string `mapstructure:"-"` // parsed in getConfig
 	DropEventThresholds      string
 	DropEventThresholdsList  []ThresholdConfig
 	DropEventDefaultPriority string
