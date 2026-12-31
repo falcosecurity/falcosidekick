@@ -661,7 +661,6 @@ func getConfig() *types.Configuration {
 	v.GetStringMapString("CloudEvents.Extensions")
 	v.GetStringMapString("AlertManager.ExtraLabels")
 	v.GetStringMapString("AlertManager.ExtraAnnotations")
-	v.GetStringMapString("AlertManager.CustomSeverityMap")
 	v.GetStringMapString("GCP.PubSub.CustomAttributes")
 	v.GetStringMapString("OTLP.Traces.ExtraEnvVars")
 	v.GetStringMapString("OTLP.Metrics.ExtraEnvVars")
@@ -785,21 +784,7 @@ func getConfig() *types.Configuration {
 		}
 	}
 
-	if value, present := os.LookupEnv("ALERTMANAGER_CUSTOMSEVERITYMAP"); present {
-		severitymap := strings.Split(value, ",")
-		for _, severitymatch := range severitymap {
-			priorityString, severityValue, found := strings.Cut(severitymatch, ":")
-			priority := types.Priority(priorityString)
-			if priority == types.Default {
-				utils.Log(utils.ErrorLvl, "AlertManager", fmt.Sprintf("Priority '%v' is not a valid falco priority level", priorityString))
-				continue
-			} else if found {
-				c.Alertmanager.CustomSeverityMap[priority] = strings.TrimSpace(severityValue)
-			} else {
-				utils.Log(utils.ErrorLvl, "AlertManager", fmt.Sprintf("No severity given to '%v' (tuple extracted: '%v')", priorityString, severitymatch))
-			}
-		}
-	}
+	c.Alertmanager.CustomSeverityMap = parseCustomSeverityMap(v.Get("Alertmanager.CustomSeverityMap"))
 
 	if value, present := os.LookupEnv("ALERTMANAGER_DROPEVENTTHRESHOLDS"); present {
 		c.Alertmanager.DropEventThresholds = value
@@ -983,6 +968,49 @@ func getConfig() *types.Configuration {
 	c.Cliq.MessageFormatTemplate = getMessageFormatTemplate("Cliq", c.Cliq.MessageFormat)
 
 	return c
+}
+
+// parseCustomSeverityMap reads the severities by Falco priority from a comma separated
+// list of "<priority>:<severity>", or from a map in the config file.
+func parseCustomSeverityMap(value any) map[types.PriorityType]string {
+	var tuples []string
+	switch val := value.(type) {
+	case string:
+		if val != "" {
+			tuples = strings.Split(val, ",")
+		}
+	case map[string]any:
+		for priority, severity := range val {
+			if severity == nil {
+				tuples = append(tuples, priority)
+				continue
+			}
+			tuples = append(tuples, fmt.Sprintf("%v:%v", priority, severity))
+		}
+	case nil:
+	default:
+		utils.Log(utils.ErrorLvl, "AlertManager", fmt.Sprintf("customseveritymap must be a comma separated list or a map, got '%T'", value))
+	}
+
+	severityMap := make(map[types.PriorityType]string)
+	for _, tuple := range tuples {
+		priorityString, severity, found := strings.Cut(tuple, ":")
+		priority := types.Priority(strings.TrimSpace(priorityString))
+		// The numeric priorities were the only keys that worked in the config file before
+		if n, err := strconv.Atoi(strings.TrimSpace(priorityString)); err == nil && n > types.Default && n <= types.Emergency {
+			priority = types.PriorityType(n)
+		}
+		if priority == types.Default {
+			utils.Log(utils.ErrorLvl, "AlertManager", fmt.Sprintf("Priority '%v' is not a valid falco priority level", priorityString))
+			continue
+		}
+		if !found {
+			utils.Log(utils.ErrorLvl, "AlertManager", fmt.Sprintf("No severity given to '%v' (tuple extracted: '%v')", priorityString, tuple))
+			continue
+		}
+		severityMap[priority] = strings.TrimSpace(severity)
+	}
+	return severityMap
 }
 
 // parseDropEventThresholds parses a comma separated list of "<value>:<priority>"
