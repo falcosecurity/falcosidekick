@@ -5,20 +5,6 @@ name: Maintain 2.x PR titles
 on:
   pull_request_target:
     types: [opened, reopened, edited]
-  workflow_dispatch:
-    inputs:
-      scope:
-        description: All open pull requests (all) or one pull request number
-        required: true
-        type: string
-      mode:
-        description: Preview candidates or apply one reviewed candidate
-        type: choice
-        options: [preview, apply]
-        default: preview
-      expected:
-        description: Preview digest for apply
-        type: string
 
 permissions: {}
 
@@ -27,8 +13,7 @@ jobs:
     if: >-
       github.sha == github.workflow_sha &&
       github.ref == 'refs/heads/master' &&
-      (github.event_name == 'workflow_dispatch' ||
-      github.event.pull_request.base.ref == '2.x' ||
+      (github.event.pull_request.base.ref == '2.x' ||
       github.event.changes.base.ref.from == '2.x')
     runs-on: ubuntu-latest
     timeout-minutes: 3
@@ -36,7 +21,7 @@ jobs:
       contents: read
       pull-requests: write
     concurrency:
-      group: ${{ format('pr-title-2x-{0}', github.event.number || inputs.scope) }}
+      group: pr-title-${{ github.event.number }}
       cancel-in-progress: false
     steps:
       - name: Check out the trusted title script
@@ -44,10 +29,12 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-          sparse-checkout: /.github/scripts/pr_title_2x.py
+          sparse-checkout: /.github/scripts/pr-title.cjs
           sparse-checkout-cone-mode: false
 
       - name: Maintain the PR title marker
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python3 -I .github/scripts/pr_title_2x.py
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          debug: false
+          script: |
+            await require('./.github/scripts/pr-title.cjs')({github, context, core})
