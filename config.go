@@ -19,6 +19,7 @@ import (
 	"github.com/spf13/viper"
 
 	"github.com/falcosecurity/falcosidekick/internal/pkg/utils"
+	"github.com/falcosecurity/falcosidekick/outputs"
 	otlpmetrics "github.com/falcosecurity/falcosidekick/outputs/otlp_metrics"
 	"github.com/falcosecurity/falcosidekick/types"
 )
@@ -349,7 +350,7 @@ var outputDefaults = map[string]map[string]any{
 	"Syslog": {
 		"Host":            "",
 		"Port":            "",
-		"Protocol":        "",
+		"Protocol":        outputs.TCP,
 		"Format":          "json",
 		"MinimumPriority": "",
 	},
@@ -908,6 +909,10 @@ func getConfig() *types.Configuration {
 
 	if c.Telegram.Host == "" {
 		c.Telegram.Host = "https://api.telegram.org"
+	}
+
+	if c.Syslog.Protocol == "" {
+		c.Syslog.Protocol = outputs.TCP
 	}
 
 	c.Slack.MinimumPriority = checkPriority(c.Slack.MinimumPriority)

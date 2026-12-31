@@ -573,7 +573,7 @@ func init() {
 		var err error
 		kubelessClient, err = outputs.NewKubelessClient(config, stats, promStats, otlpMetrics, statsdClient, dogstatsdClient)
 		if err != nil {
-			utils.Log(utils.ErrorLvl, kubelessClient.OutputType, err.Error())
+			utils.Log(utils.ErrorLvl, "Kubeless", err.Error())
 			config.Kubeless.Namespace = ""
 			config.Kubeless.Function = ""
 		} else {
@@ -605,7 +605,8 @@ func init() {
 		var err error
 		openfaasClient, err = outputs.NewOpenfaasClient(config, stats, promStats, otlpMetrics, statsdClient, dogstatsdClient)
 		if err != nil {
-			utils.Log(utils.ErrorLvl, openfaasClient.OutputType, err.Error())
+			utils.Log(utils.ErrorLvl, outputs.Openfaas, err.Error())
+			config.Openfaas.FunctionName = ""
 		} else {
 			outputs.EnabledOutputs = append(outputs.EnabledOutputs, "OpenFaaS")
 		}
@@ -615,7 +616,8 @@ func init() {
 		var err error
 		tektonClient, err = outputs.NewClient("Tekton", config.Tekton.EventListener, config.Tekton.CommonConfig, *initClientArgs)
 		if err != nil {
-			utils.Log(utils.ErrorLvl, tektonClient.OutputType, err.Error())
+			utils.Log(utils.ErrorLvl, "Tekton", err.Error())
+			config.Tekton.EventListener = ""
 		} else {
 			outputs.EnabledOutputs = append(outputs.EnabledOutputs, "Tekton")
 		}
@@ -635,7 +637,7 @@ func init() {
 		var err error
 		wavefrontClient, err = outputs.NewWavefrontClient(config, stats, promStats, otlpMetrics, statsdClient, dogstatsdClient)
 		if err != nil {
-			utils.Log(utils.ErrorLvl, wavefrontClient.OutputType, err.Error())
+			utils.Log(utils.ErrorLvl, "Wavefront", err.Error())
 			config.Wavefront.EndpointHost = ""
 		} else {
 			outputs.EnabledOutputs = append(outputs.EnabledOutputs, "Wavefront")
@@ -646,7 +648,8 @@ func init() {
 		var err error
 		fissionClient, err = outputs.NewFissionClient(config, stats, promStats, otlpMetrics, statsdClient, dogstatsdClient)
 		if err != nil {
-			utils.Log(utils.ErrorLvl, fissionClient.OutputType, err.Error())
+			utils.Log(utils.ErrorLvl, outputs.Fission, err.Error())
+			config.Fission.Function = ""
 		} else {
 			outputs.EnabledOutputs = append(outputs.EnabledOutputs, outputs.Fission)
 		}
@@ -681,7 +684,7 @@ func init() {
 		yandexClient, err = outputs.NewYandexClient(config, stats, promStats, otlpMetrics, statsdClient, dogstatsdClient)
 		if err != nil {
 			config.Yandex.S3.Bucket = ""
-			utils.Log(utils.ErrorLvl, yandexClient.OutputType, err.Error())
+			utils.Log(utils.ErrorLvl, "Yandex", err.Error())
 		} else {
 			if config.Yandex.S3.Bucket != "" {
 				outputs.EnabledOutputs = append(outputs.EnabledOutputs, "YandexS3")
@@ -694,7 +697,7 @@ func init() {
 		yandexClient, err = outputs.NewYandexClient(config, stats, promStats, otlpMetrics, statsdClient, dogstatsdClient)
 		if err != nil {
 			config.Yandex.DataStreams.StreamName = ""
-			utils.Log(utils.ErrorLvl, yandexClient.OutputType, err.Error())
+			utils.Log(utils.ErrorLvl, "Yandex", err.Error())
 		} else {
 			if config.Yandex.DataStreams.StreamName != "" {
 				outputs.EnabledOutputs = append(outputs.EnabledOutputs, "YandexDataStreams")
@@ -707,7 +710,7 @@ func init() {
 		syslogClient, err = outputs.NewSyslogClient(config, stats, promStats, otlpMetrics, statsdClient, dogstatsdClient)
 		if err != nil {
 			config.Syslog.Host = ""
-			utils.Log(utils.ErrorLvl, syslogClient.OutputType, err.Error())
+			utils.Log(utils.ErrorLvl, "Syslog", err.Error())
 		} else {
 			outputs.EnabledOutputs = append(outputs.EnabledOutputs, "Syslog")
 		}
@@ -718,7 +721,7 @@ func init() {
 		mqttClient, err = outputs.NewMQTTClient(config, stats, promStats, otlpMetrics, statsdClient, dogstatsdClient)
 		if err != nil {
 			config.MQTT.Broker = ""
-			utils.Log(utils.ErrorLvl, mqttClient.OutputType, err.Error())
+			utils.Log(utils.ErrorLvl, outputs.MQTT, err.Error())
 		} else {
 			outputs.EnabledOutputs = append(outputs.EnabledOutputs, "MQTT")
 		}
@@ -751,7 +754,7 @@ func init() {
 		spyderbatClient, err = outputs.NewSpyderbatClient(config, stats, promStats, otlpMetrics, statsdClient, dogstatsdClient)
 		if err != nil {
 			config.Spyderbat.OrgUID = ""
-			utils.Log(utils.ErrorLvl, spyderbatClient.OutputType, err.Error())
+			utils.Log(utils.ErrorLvl, "Spyderbat", err.Error())
 		} else {
 			outputs.EnabledOutputs = append(outputs.EnabledOutputs, "Spyderbat")
 		}
@@ -762,7 +765,7 @@ func init() {
 		timescaleDBClient, err = outputs.NewTimescaleDBClient(config, stats, promStats, otlpMetrics, statsdClient, dogstatsdClient)
 		if err != nil {
 			config.TimescaleDB.Host = ""
-			utils.Log(utils.ErrorLvl, timescaleDBClient.OutputType, err.Error())
+			utils.Log(utils.ErrorLvl, "TimescaleDB", err.Error())
 		} else {
 			outputs.EnabledOutputs = append(outputs.EnabledOutputs, "TimescaleDB")
 		}
@@ -798,7 +801,7 @@ func init() {
 			config.Telegram.ChatID = ""
 			config.Telegram.Token = ""
 
-			utils.Log(utils.ErrorLvl, telegramClient.OutputType, err.Error())
+			utils.Log(utils.ErrorLvl, "Telegram", err.Error())
 		} else {
 			outputs.EnabledOutputs = append(outputs.EnabledOutputs, "Telegram")
 		}
