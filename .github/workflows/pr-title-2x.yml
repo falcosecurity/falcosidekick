@@ -1,0 +1,40 @@
+# This workflow checks out only the title script from its trusted workflow commit.
+# The script keeps fork titles and refs as JSON data and uses only the GitHub API.
+name: Maintain 2.x PR titles
+
+on:
+  pull_request_target:
+    types: [opened, reopened, edited]
+
+permissions: {}
+
+jobs:
+  maintain-title:
+    if: >-
+      github.sha == github.workflow_sha &&
+      github.ref == 'refs/heads/master' &&
+      (github.event.pull_request.base.ref == '2.x' ||
+      github.event.changes.base.ref.from == '2.x')
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: read
+      pull-requests: write
+    concurrency:
+      group: pr-title-${{ github.event.number }}
+      cancel-in-progress: false
+    steps:
+      - name: Check out the trusted title script
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: /.github/scripts/pr-title.cjs
+          sparse-checkout-cone-mode: false
+
+      - name: Maintain the PR title marker
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          debug: false
+          script: |
+            await require('./.github/scripts/pr-title.cjs')({github, context, core})
