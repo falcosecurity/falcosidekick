@@ -43,6 +43,10 @@ func TestValidateOrigin(t *testing.T) {
 		{"empty query", "http://host:9200?", true},
 		{"fragment", "http://host:9200#x", true},
 		{"bad port", "http://host:port", true},
+		{"port zero", "http://host:0", true},
+		{"port too high", "http://host:65536", true},
+		{"ipv6 port too high", "http://[::1]:65536", true},
+		{"max port", "http://host:65535", false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -130,6 +130,11 @@ func originProblem(value string) string {
 	if u.User != nil {
 		return "must not include credentials; use username/password or bearer_token"
 	}
+	if port := u.Port(); port != "" {
+		if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 {
+			return "port must be between 1 and 65535"
+		}
+	}
 	if u.Path != "" || strings.ContainsAny(value, "?#") {
 		return "must be scheme, host and port only; use base_path, endpoint or query_params"
 	}
