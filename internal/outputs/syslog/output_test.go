@@ -285,7 +285,7 @@ func TestCEFOutputFieldsBeyondSix(t *testing.T) {
 	}
 	assert.NotContains(t, body, "cs7")
 	assert.True(t, strings.HasSuffix(body,
-		" FalcoFalcosidekickK8sNsName=<nil> FalcoFalcosidekickProcAname2=dup FalcoFalcosidekickProcAname22=bash FalcoFalcosidekickTags2=field"), body)
+		" cs6=6 FalcoFalcosidekickProcAname2=dup FalcoFalcosidekickProcAname22=bash FalcoFalcosidekickTags2=field"), body)
 
 	used := map[string]bool{}
 	assert.Equal(t, "FalcoFalcosidekickFdName", cefVendorKey("fd.name", used))
@@ -515,4 +515,12 @@ func TestCancellation(t *testing.T) {
 		_ = requireReturnsOnCancel(t, func(ctx context.Context) error { return d.Send(ctx, testutil.CreateValidEvent()) })
 		_ = requireReturnsOnCancel(t, d.HealthCheck)
 	})
+}
+
+func TestCEFSkipsNullOutputFields(t *testing.T) {
+	evt := testutil.CreateValidEvent()
+	evt.OutputFields = map[string]any{"container.name": nil, "k8s.ns.name": nil, "proc.name": "bash"}
+	body := cefBody(evt)
+	assert.True(t, strings.HasSuffix(body, " cs1Label=proc.name cs1=bash"), body)
+	assert.NotContains(t, body, "<nil>")
 }

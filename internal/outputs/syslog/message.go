@@ -158,10 +158,15 @@ func cefBody(evt *event.Event) string {
 	if len(evt.Tags) > 0 {
 		add(cefTagsKey, strings.Join(evt.Tags, ","))
 	}
-	for i, key := range shared.SortMapKeys(evt.OutputFields) {
+	custom := 0
+	for _, key := range shared.SortMapKeys(evt.OutputFields) {
+		if evt.OutputFields[key] == nil {
+			continue
+		}
 		value := fmt.Sprint(evt.OutputFields[key])
-		if i < cefCustomStrings {
-			n := strconv.Itoa(i + 1)
+		if custom < cefCustomStrings {
+			custom++
+			n := strconv.Itoa(custom)
 			add("cs"+n+"Label", truncateRunes(key, cefMaxCustomLabel))
 			add("cs"+n, truncateRunes(value, cefMaxCustomString))
 			continue
